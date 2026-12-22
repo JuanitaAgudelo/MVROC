@@ -35,6 +35,7 @@ ORBITS_CSV = f"{OUTPUTS}/orbits/orbits.csv"
 STATES_PARQUET = f"{OUTPUTS}/states/states.parquet"
 MOIS_PARQUET = f"{OUTPUTS}/mois/mois.parquet"
 MOCS_CSV = f"{OUTPUTS}/mocs/mocs.csv"
+SOLUTIONS_CSV = f"{OUTPUTS}/solutions/solutions.csv"
 
 # Aliases used by photometry loaders.
 STATE_PARQUET = STATES_PARQUET

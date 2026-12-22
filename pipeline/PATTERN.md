@@ -2,7 +2,7 @@
 
 How to write a stage driver under `pipeline/`. Global variables and helpers of the pipeline: `mvroc.py` . Reference implementations:
 `crossmatches.py`, `orbits.py`, `states.py`, `periodograms.py`, `foldings.py`,
-`solutions.py`.
+`solutions.py`, `taxonomies.py`.
 
 ---
 
@@ -42,6 +42,9 @@ pipeline/                       # cwd for every driver
     foldings/
     mocs/
     solutions/
+    taxonomies/
+  dev/
+    simulate_solutions.py       # temporary: simulated solutions.csv rows
   mvroc.py
   crossmatches.py
   orbits.py
@@ -49,6 +52,7 @@ pipeline/                       # cwd for every driver
   periodograms.py
   foldings.py
   solutions.py
+  taxonomies.py
   PATTERN.md
 ```
 
@@ -159,11 +163,23 @@ file named `photometry.*`.
 | 7 | `mocs` | `outputs/foldings/foldings.csv` (visual / selected periods) | `outputs/mocs/mocs.csv` |
 | 8 | `solutions` | `outputs/mocs/mocs.csv` + photometry | `outputs/solutions/solutions.csv`, `*_solution.webp`, `solutions.log` |
 | 9 | shapefit | `outputs/solutions/solutions.csv` | (future) |
+| 10 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `*_taxonomy.webp`, `taxonomies_overview.webp`, `taxonomies.log` |
 
 `crossmatches`, `orbits` and `states` have drivers. Until the remaining
 early-stage drivers exist, their outputs may be **simulated** or come from
 Drive under `outputs/<stage>/` (currently `mois` and `mocs`). Column schemas
 still apply (Appendix A).
+
+`taxonomies` is the **last** stage. Until `solutions.py` has run over the full
+catalogue, `solutions.csv` is completed with simulated rows (colors of the
+MVROC catalogue `code/data/mvroc (1).csv`) by:
+
+```bash
+python -m dev.simulate_solutions
+```
+
+It appends in the `solutions.csv` schema and never touches provids already
+written by `solutions.py`.
 
 ### Rules
 
@@ -180,6 +196,7 @@ still apply (Appendix A).
 ```text
 inputs → crossmatches → orbits → states → mois
   → periodograms → foldings → mocs → solutions → shapefit
+  → taxonomies
 ```
 
 **`crossmatches.py`** reads `inputs/obs_sbn_X05_full.parquet` and
@@ -234,6 +251,17 @@ and writes:
 - `outputs/solutions/<provid>_solution.webp`
 - `outputs/solutions/solutions.log`
 
+**`taxonomies.py`** (last stage) reads:
+
+- `outputs/solutions/solutions.csv` (`g-r`, `r-i`, `i-z` and their errors)
+
+and writes:
+
+- `outputs/taxonomies/taxonomies.csv` (one row per solution)
+- `outputs/taxonomies/<provid>_taxonomy.webp`
+- `outputs/taxonomies/taxonomies_overview.webp` (with `all`)
+- `outputs/taxonomies/taxonomies.log`
+
 ---
 
 ## 4. Layout and execution
@@ -246,6 +274,7 @@ python states.py all
 python periodograms.py "1981 US22"
 python foldings.py all
 python solutions.py "1981 US22"
+python taxonomies.py all
 ```
 
 Create the output directory once at driver start:
@@ -286,6 +315,7 @@ ORBITS_CSV = "outputs/orbits/orbits.csv"
 STATES_PARQUET = "outputs/states/states.parquet"
 MOIS_PARQUET = "outputs/mois/mois.parquet"
 MOCS_CSV = "outputs/mocs/mocs.csv"
+SOLUTIONS_CSV = "outputs/solutions/solutions.csv"
 ```
 
 Photometry for photometric stages is loaded once with:
@@ -324,6 +354,7 @@ Figure stems:
 | periodograms | `outputs/periodograms/<provid>_periodogram.webp` |
 | foldings | `outputs/foldings/<provid>_folding.webp` |
 | solutions | `outputs/solutions/<provid>_solution.webp` |
+| taxonomies | `outputs/taxonomies/<provid>_taxonomy.webp`, `outputs/taxonomies/taxonomies_overview.webp` |
 
 ---
 
@@ -940,6 +971,46 @@ Also written under `outputs/solutions/`:
 
 - `<provid>_solution.webp` — stacked folded panels
 - `solutions.log` — mirrored stdout
+
+---
+
+### A.12 `outputs/taxonomies/taxonomies.csv`
+
+Taxonomic class of every solution (last stage). **One row per solution** of
+`solutions.csv`. Method of `code/taxonomies_classification.ipynb`:
+reflectances normalised to g with the LSST AB solar magnitudes, gri slope from
+a weighted straight-line fit anchored at `R_g = 1` (with the covariance of
+`R_r`, `R_i`), `(i-z)' = (i-z)_ast - (i-z)_sun` (`(i-z)_sun = 0.02` mag), and
+class from the boxes of Carruba et al. (2026) resolved with a decision tree
+(C -> B -> X, D -> X -> L, S -> Q -> A) and Monte Carlo probabilities.
+Solutions without `g-r`, `r-i` or `i-z` get `taxonomy_lsst = no data` and NaN
+values.
+
+| Column | Meaning |
+|--------|---------|
+| `provid` | Asteroid name |
+| `solution_id` | Id from `solutions.solution_id` |
+| `R_g`, `R_g_err` | Reflectance in g (1, error 0) |
+| `R_r`, `R_r_err` | Reflectance in r normalised to g, and its error |
+| `R_i`, `R_i_err` | Reflectance in i normalised to g, and its error |
+| `R_ri_cov` | Covariance of `R_r` and `R_i` (shared g) |
+| `slope_lsst`, `slope_lsst_err` | gri slope (%/100nm) and its error |
+| `intercept`, `intercept_err` | Intercept `a` of `R(lambda) = a + b lambda` |
+| `cov_ab` | Covariance of `a` and `b` (`b` in %/100nm) |
+| `chi2`, `ndof`, `p_value` | Fit chi-square, degrees of freedom (1), P(chi2 >= chi2) |
+| `i_z_ast` | i-z of the asteroid (LSST) |
+| `i_z`, `i_z_err` | `(i-z)'` = `i_z_ast` - solar i-z, and its error |
+| `g_i_err` | Error of g-i from the color errors |
+| `taxonomy_lsst` | Class letter, `indeterminate`, `unclassified` or `no data` |
+| `p_class_lsst` | Probability of the assigned outcome |
+| `candidates_lsst` | Classes with P >= 0.05, e.g. `L 0.55 / S 0.40` |
+| `P_A` … `P_X` | Probability of each class (`A,B,C,D,L,Q,S,V,X`) |
+
+Also written under `outputs/taxonomies/`:
+
+- `<provid>_taxonomy.webp` — taxonomy plane + reflectance fit per solution
+- `taxonomies_overview.webp` — classified solutions of the catalogue (`all`)
+- `taxonomies.log` — mirrored stdout
 
 -----
 [MVROC Team](https://github.com/seap-udea/MVROC) (2026-present)

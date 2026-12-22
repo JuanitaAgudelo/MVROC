@@ -99,6 +99,7 @@ The pipeline is sequential. Each driver reads earlier outputs only.
 inputs
   → crossmatches → orbits → states → mois
   → periodograms → foldings → mocs → solutions → shapefit
+  → taxonomies
 ```
 
 | Order | Stage | Driver today | Notes |
@@ -112,6 +113,7 @@ inputs
 | 7 | `mocs` | (not yet) | visual selection → `mocs.csv` |
 | 8 | `solutions` | `solutions.py` | needs `mocs.csv` |
 | 9 | shapefit | (future) | |
+| 10 | `taxonomies` | `taxonomies.py` | needs `solutions.csv` (colors g-r, r-i, i-z); last stage |
 
 Until their drivers exist, keep simulated / Drive-provided files under
 `outputs/mois` and `outputs/mocs`.
@@ -142,6 +144,7 @@ Smoke-test one asteroid end-to-end (after data + upstream CSVs are in place):
 python periodograms.py "1981 US22"
 python foldings.py "1981 US22"
 python solutions.py "1981 US22"
+python taxonomies.py "1972 TC2"
 ```
 
 Underscores in the name are fine (`1981_US22`). Process every object listed
@@ -151,6 +154,7 @@ in the stage upstream CSV:
 python periodograms.py all
 python foldings.py all
 python solutions.py all
+python taxonomies.py all
 ```
 
 Each run **appends** to `outputs/<stage>/<stage>.csv` and writes a log plus
@@ -166,10 +170,16 @@ outputs/foldings/foldings.csv
 outputs/foldings/1981_US22_folding.webp
 outputs/solutions/solutions.csv
 outputs/solutions/1981_US22_solution.webp
+outputs/taxonomies/taxonomies.csv
+outputs/taxonomies/1972_TC2_taxonomy.webp
 ```
 
 `solutions.py` reads retained periods from `outputs/mocs/mocs.csv` (not from
 foldings directly).
+
+`taxonomies.py` (last stage) reads the colors of `outputs/solutions/solutions.csv`.
+Until `solutions.py` has run over the whole catalogue, complete that file with
+simulated rows: `python -m dev.simulate_solutions`.
 
 ---
 
@@ -185,6 +195,7 @@ foldings directly).
 - [ ] `python periodograms.py "1981 US22"`
 - [ ] `python foldings.py "1981 US22"`
 - [ ] `python solutions.py "1981 US22"`
+- [ ] `python taxonomies.py all`
 
 More detail: [`PATTERN.md`](PATTERN.md).
 
