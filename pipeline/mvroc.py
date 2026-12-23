@@ -1,585 +1,473 @@
-"""Shared helpers for MVROC pipeline scripts.
+#!/usr/bin/env python3
+"""Join every MVROC solution into the catalogue table mvroc.csv.
 
-Run every script from the pipeline/ directory so that all paths below
-are relative (inputs/..., outputs/...).
+Stage: mvroc
+Upstream: outputs/solutions/solutions.csv, outputs/taxonomies/taxonomies.csv,
+outputs/mocs/mocs.csv, outputs/periodograms/periodograms.csv,
+outputs/orbits/orbits.csv, outputs/classification/classification.csv,
+outputs/crossmatches/crossmatches.csv, photometry (mois, states, crossmatches)
+Downstream: none; last stage
 
-mvroc.py only holds routines needed by more than one pipeline stage:
-loaders, path helpers, and small photometry utilities. Science steps for a
-given stage live in that stage's script (e.g. periodograms.py).
+Usage (always from the pipeline/ directory):
+
+    python mvroc.py "1981 US22"
+    python mvroc.py 1981_US22
+    python mvroc.py all
+
+One row per retained rotation solution. Object fields are repeated on every
+solution of that asteroid: identifiers, observation summary, mean absolute
+magnitude in each band, the orbit used, and the orbital class. The row then
+carries the photometric solution and the taxonomic result.
+mvroc.csv is rewritten on every run.
 """
 
 import os
+import sys
+import time
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# ---------------------------------------------------------------------------
-# Directories (cwd = pipeline/)
-# ---------------------------------------------------------------------------
-INPUTS = "inputs"
-OUTPUTS = "outputs"
+import mvroc_common as mv
+import solutions as so
+import taxonomies as tx
 
 # ---------------------------------------------------------------------------
-# Raw inputs (downloaded observation tables)
+# Catalogue constants
 # ---------------------------------------------------------------------------
-OBSERVATIONS_PARQUET = f"{INPUTS}/obs_sbn_X05_full.parquet"
-MPCORB_DAT = f"{INPUTS}/mpcorb_extended.dat.gz"
-KERNELS = f"{INPUTS}/kernels"  # SPICE kernels (copied from code/kernels)
+OUT_DIR = "outputs/mvroc"
+RESULTS_CSV = f"{OUT_DIR}/mvroc.csv"
+LOG_FILE = f"{OUT_DIR}/mvroc.log"
+SOLUTIONS_CSV = mv.SOLUTIONS_CSV
+TAXONOMIES_CSV = "outputs/taxonomies/taxonomies.csv"
+MOCS_CSV = mv.MOCS_CSV
+PERIODOGRAMS_CSV = "outputs/periodograms/periodograms.csv"
+ORBITS_CSV = mv.ORBITS_CSV
+CLASSIFICATION_CSV = "outputs/classification/classification.csv"
+CROSSMATCHES_CSV = mv.CROSSMATCHES_CSV
+
+FILTERS = ("u", "g", "r", "i", "z", "y")
+BAND_LETTER = {"Lu": "u", "Lg": "g", "Lr": "r", "Li": "i", "Lz": "z", "Ly": "y"}
+N_BAND_COLUMNS = [f"n_{filt}" for filt in FILTERS]
+H_COLUMNS = [f"H_{filt}" for filt in FILTERS]
+ORBIT_COLUMNS = ["epoch_tdb", "a", "e", "q", "Q", "incl", "node", "peri", "M"]
+SOLUTION_COLUMNS = [
+    col for col in so.RESULTS_COLUMNS if col not in ("provid", "solution_id")
+]
+TAXONOMY_COLUMNS = [col for col in tx.RESULTS_COLUMNS if col not in ("provid", "solution_id")]
+
+RESULTS_COLUMNS = [
+    "provid",
+    "solution_id",
+    "provid_mpc",
+    "mpc_designation",
+    "permid",
+    "provid_vro",
+    "provids_vro",
+    "match_kind",
+    "match_by",
+    "n_vro_for_mpc",
+    "n_obs",
+    "epoch_utc_ini",
+    "epoch_utc_end",
+    "obs_duration",
+] + N_BAND_COLUMNS + H_COLUMNS + ORBIT_COLUMNS + [
+    "orbit_class",
+    "n_solutions",
+    "selection",
+    "p_rot_dem_h",
+    "votes_dem",
+    "n_series_dem",
+    "bands_dem",
+] + SOLUTION_COLUMNS + TAXONOMY_COLUMNS
+
+UPSTREAM_FILES = [
+    SOLUTIONS_CSV,
+    TAXONOMIES_CSV,
+    MOCS_CSV,
+    PERIODOGRAMS_CSV,
+    ORBITS_CSV,
+    CLASSIFICATION_CSV,
+    CROSSMATCHES_CSV,
+    mv.MOIS_PARQUET,
+    mv.STATES_PARQUET,
+]
 
 # ---------------------------------------------------------------------------
-# Stage outputs
+# Object fields
 # ---------------------------------------------------------------------------
-CROSSMATCHES_CSV = f"{OUTPUTS}/crossmatches/crossmatches.csv"
-ORBITS_CSV = f"{OUTPUTS}/orbits/orbits.csv"
-STATES_PARQUET = f"{OUTPUTS}/states/states.parquet"
-MOIS_PARQUET = f"{OUTPUTS}/mois/mois.parquet"
-MOCS_CSV = f"{OUTPUTS}/mocs/mocs.csv"
-SOLUTIONS_CSV = f"{OUTPUTS}/solutions/solutions.csv"
-
-# Aliases used by photometry loaders.
-STATE_PARQUET = STATES_PARQUET
-MOI_OBS_PARQUET = MOIS_PARQUET
-VRO_MPC_CSV = CROSSMATCHES_CSV
-
-# ---------------------------------------------------------------------------
-# Shared photometry / figure constants
-# ---------------------------------------------------------------------------
-BAND = "Lr"
-MIN_MAG_ERROR = 0.01  # floor / fill value for rmsmag
-DPI = 150
-WEBP_QUALITY = 80
-
-# ---------------------------------------------------------------------------
-# Logging / figure helpers
-# ---------------------------------------------------------------------------
-# Filesystem-safe asteroid name (spaces -> underscores).
-slug = lambda provid: str(provid).replace(" ", "_")
-
-class LogOutput:
-    """Write the same text to several streams (screen + log file).
-
-    Typical use in a pipeline main:
-
-        log = open("outputs/periodograms/periodograms.log", "a", encoding="utf-8")
-        sys.stdout = LogOutput(sys.__stdout__, log)
+def alias_names(crossmatches):
+    """Rubin designations that share each MPC object.
 
     Parameters
     ----------
-    *streams
-        File-like objects that implement write and flush.
-
-    Examples
-    --------
-    >>> import sys
-    >>> sys.stdout = LogOutput(sys.__stdout__, open("outputs/periodograms/periodograms.log", "a"))
-    """
-
-    def __init__(self, *streams):
-        self.streams = streams
-
-    def write(self, text):
-        for stream in self.streams:
-            stream.write(text)
-            stream.flush()
-
-    def flush(self):
-        for stream in self.streams:
-            stream.flush()
-
-def save_figure(fig, path):
-    """Write a WebP with an MVROC watermark on every main axes.
-
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure
-        Figure to save (closed after writing).
-    path : str
-        Output path (.webp).
+    crossmatches : pandas.DataFrame
+        outputs/crossmatches/crossmatches.csv.
 
     Returns
     -------
-    str
-        Path written.
+    dict
+        provid_mpc -> slash-separated provid_vro names, sorted.
 
     Examples
     --------
-    >>> fig, ax = plt.subplots()
-    >>> ax.plot([0, 1], [0, 1])
-    >>> save_figure(fig, "outputs/periodograms/_tmp_demo.webp")
-    'outputs/periodograms/_tmp_demo.webp'
+    >>> table = pd.DataFrame({"provid_vro": ["B", "A"], "provid_mpc": ["M", "M"]})
+    >>> alias_names(table)["M"]
+    'A/B'
     """
-    fig.canvas.draw()
-    # Child axes (insets) and colorbars should not get the watermark.
-    inset_ids = {
-        id(child) for ax in fig.axes for child in getattr(ax, "child_axes", ())
-    }
-    for ax in fig.axes:
-        if id(ax) in inset_ids or ax.get_label() == "<colorbar>":
-            continue
-        ax.text(
-            1,
-            1,
-            "MVROC",
-            rotation=270,
-            ha="left",
-            va="top",
-            transform=ax.transAxes,
-            color="pink",
-            alpha=0.55,
-            fontsize=12,
-            zorder=100,
-        )
-    fig.savefig(path, dpi=DPI, pil_kwargs={"quality": WEBP_QUALITY, "method": 6})
-    plt.close(fig)
-    return path
+    names = {}
+    grouped = crossmatches.dropna(subset=["provid_mpc"]).groupby("provid_mpc")
+    for provid_mpc, part in grouped:
+        vro = sorted(set(part["provid_vro"].astype(str)))
+        names[str(provid_mpc)] = "/".join(vro)
+    return names
 
-# ---------------------------------------------------------------------------
-# Common driver helpers
-# ---------------------------------------------------------------------------
-def cadence_min_period(ts):
-    """Shortest resolvable photometric period: 2 x median delta t.
+
+def observation_summary(photometry):
+    """Observation counts, time span and mean H of every MOI object.
 
     Parameters
     ----------
-    ts : array-like
-        Observation times in days from an arbitrary zero point.
+    photometry : pandas.DataFrame
+        MOI photometry from mv.load_moi_photometry(), with provid, band,
+        obstime and H.
 
     Returns
     -------
-    float
-        Minimum photometric period in hours. 0.0 if fewer than two times.
+    pandas.DataFrame
+        One row per provid with n_obs, the UTC window, obs_duration,
+        n_u ... n_y and mean H_u ... H_y.
 
     Examples
     --------
-    >>> cadence_min_period([0.0, 0.01, 0.02, 0.03])
-    0.48
+    >>> photometry = pd.DataFrame({"provid": ["A", "A"], "band": ["Lr", "Lg"],
+    ...     "obstime": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+    ...     "H": [10.0, 10.2]})
+    >>> int(observation_summary(photometry).loc[0, "n_obs"])
+    2
     """
-    t_sorted = np.sort(np.asarray(ts, dtype=float))
-    dt_hours = np.diff(t_sorted) * 24.0
-    dt_hours = dt_hours[dt_hours > 0]
-    if len(dt_hours) == 0:
-        return 0.0
-    return 2.0 * float(np.median(dt_hours))
+    table = photometry.copy()
+    table["filter"] = table["band"].map(BAND_LETTER)
+    rows = []
+    for provid, part in table.groupby("provid", sort=False):
+        ini, end, duration = mv.observation_window(part)
+        row = {
+            "provid": provid,
+            "n_obs": int(len(part)),
+            "epoch_utc_ini": ini,
+            "epoch_utc_end": end,
+            "obs_duration": duration,
+        }
+        for filt in FILTERS:
+            band_rows = part[part["filter"] == filt]
+            row[f"n_{filt}"] = int(len(band_rows))
+            row[f"H_{filt}"] = (
+                float(band_rows["H"].mean()) if band_rows["H"].notna().any() else np.nan
+            )
+        rows.append(row)
+    return pd.DataFrame(rows)
 
-def merge_frequencies(items, tol=0.1):
-    """Group (frequency, label) pairs that agree within tol cycles/day.
+
+def object_table(photometry):
+    """Identifiers, observations, orbit and orbital class of each solution object.
 
     Parameters
     ----------
-    items : iterable of (float, str)
-        Photometric frequencies (cycles/day) with a label each.
-    tol : float, optional
-        Absolute frequency tolerance in cycles/day.
+    photometry : pandas.DataFrame
+        MOI photometry with the canonical provid of each light curve.
 
     Returns
     -------
-    list of dict
-        Each dict has freq and labels (list of str).
+    pandas.DataFrame
+        One row per provid present in solutions.csv.
 
     Examples
     --------
-    >>> merge_frequencies([(5.0, "Lr"), (5.05, "Lg"), (7.0, "Li")])
-    [{'freq': 5.0, 'labels': ['Lr', 'Lg']}, {'freq': 7.0, 'labels': ['Li']}]
-    """
-    groups = []
-    for freq, label in items:
-        freq = float(freq)
-        for group in groups:
-            if abs(group["freq"] - freq) <= tol:
-                if label not in group["labels"]:
-                    group["labels"].append(label)
-                break
-        else:
-            groups.append({"freq": freq, "labels": [label]})
-    return groups
-
-def already_in_outputs(provid, results_csv):
-    """True if provid already has a row in the stage results CSV.
-
-    Parameters
-    ----------
-    provid : str
-        Asteroid name, e.g. "1981 US22".
-    results_csv : str
-        Path to the stage CSV, e.g. outputs/foldings/foldings.csv.
-
-    Returns
-    -------
-    bool
-
-    Examples
-    --------
-    >>> already_in_outputs("1981 US22", "outputs/periodograms/periodograms.csv")
+    >>> "orbit_class" in object_table(mv.load_moi_photometry()).columns
     True
     """
-    if not os.path.isfile(results_csv):
-        return False
-    done = pd.read_csv(results_csv, usecols=["provid"])["provid"].astype(str)
-    return str(provid) in set(done)
+    solutions = pd.read_csv(SOLUTIONS_CSV, usecols=["provid"])
+    provids = solutions["provid"].astype(str).drop_duplicates()
 
-def provids_in_outputs(results_csv, column="provid"):
-    """Set of names already written in a stage results CSV.
+    crossmatches = pd.read_csv(
+        CROSSMATCHES_CSV,
+        dtype={"provid_vro": "string", "provid_mpc": "string", "permid": "Int64"},
+    )
+    orbits = pd.read_csv(
+        ORBITS_CSV,
+        dtype={"provid_vro": "string", "provid_mpc": "string", "permid": "Int64"},
+    )
+    classification = pd.read_csv(
+        CLASSIFICATION_CSV, dtype={"provid_vro": "string"}
+    )
+    mocs = pd.read_csv(MOCS_CSV)
+    periodograms = pd.read_csv(PERIODOGRAMS_CSV)
+    aliases = alias_names(crossmatches)
 
-    Faster than already_in_outputs when a stage checks many objects: the
-    CSV is read once.
+    objects = pd.DataFrame({"provid": provids})
+    objects = objects.merge(
+        observation_summary(photometry), on="provid", how="left"
+    )
+
+    # --> Identifiers from the cross-match row of this Rubin designation.
+    ids = crossmatches.rename(columns={"provid_vro": "provid"})
+    objects = objects.merge(
+        ids[["provid", "provid_mpc", "permid", "match_kind", "match_by", "n_vro_for_mpc"]],
+        on="provid",
+        how="left",
+    )
+    objects["provid_vro"] = objects["provid"]
+    objects["mpc_designation"] = objects["provid_mpc"]
+    objects["provids_vro"] = objects["provid_mpc"].map(
+        lambda name: aliases.get(str(name), "") if pd.notna(name) else ""
+    )
+    objects.loc[objects["provids_vro"].eq(""), "provids_vro"] = objects["provid"]
+
+    # --> Orbit and orbital class of the designation used by the solution.
+    orbit = orbits.rename(columns={"provid_vro": "provid"})
+    objects = objects.merge(
+        orbit[["provid", "epoch_tdb", "a", "e", "q", "incl", "node", "peri", "M"]],
+        on="provid",
+        how="left",
+    )
+    elliptic = (objects["a"] > 0) & (objects["e"] >= 0) & (objects["e"] < 1)
+    objects["Q"] = np.nan
+    objects.loc[elliptic, "Q"] = objects.loc[elliptic, "a"] * (
+        1 + objects.loc[elliptic, "e"]
+    )
+    objects = objects.merge(
+        classification.rename(columns={"provid_vro": "provid"}),
+        on="provid",
+        how="left",
+    )
+
+    # --> MOC selection and the democratic period search.
+    objects = objects.merge(
+        mocs[["provid", "n_solutions", "selection"]],
+        on="provid",
+        how="left",
+    )
+    objects = objects.merge(
+        periodograms[["provid", "p_rot_dem_h", "votes_dem", "n_series_dem", "bands_dem"]],
+        on="provid",
+        how="left",
+    )
+    return objects
+
+
+def catalogue_rows(objects, provids=None):
+    """Join solutions and taxonomies onto the object table.
 
     Parameters
     ----------
-    results_csv : str
-        Path to the stage CSV, e.g. outputs/orbits/orbits.csv.
-    column : str, optional
-        Name column, e.g. provid or provid_vro.
+    objects : pandas.DataFrame
+        One row per provid from object_table().
+    provids : list of str or None
+        Restrict the catalogue to these designations. None keeps every solution.
 
     Returns
     -------
-    set of str
-        Empty if the CSV does not exist.
+    pandas.DataFrame
+        One row per solution, columns RESULTS_COLUMNS, sorted by provid and
+        solution_id.
 
     Examples
     --------
-    >>> "2026 DO29" in provids_in_outputs("outputs/crossmatches/crossmatches.csv", "provid_vro")
+    >>> rows = catalogue_rows(object_table(mv.load_moi_photometry()), ["1981 US22"])
+    >>> list(rows.columns) == RESULTS_COLUMNS
     True
     """
-    if not os.path.isfile(results_csv):
-        return set()
-    done = pd.read_csv(results_csv, usecols=[column])[column].astype(str)
-    return set(done)
+    solutions = pd.read_csv(SOLUTIONS_CSV)
+    taxonomies = pd.read_csv(TAXONOMIES_CSV)
+    solutions["provid"] = solutions["provid"].astype(str)
+    taxonomies["provid"] = taxonomies["provid"].astype(str)
+    if provids is not None:
+        solutions = solutions[solutions["provid"].isin(provids)]
 
-def check_results_header(results_csv, columns):
-    """Exit if a stage CSV was written with other columns.
+    catalogue = solutions.merge(objects, on="provid", how="left")
+    catalogue = catalogue.merge(
+        taxonomies,
+        on=["provid", "solution_id"],
+        how="left",
+    )
+    missing = [col for col in RESULTS_COLUMNS if col not in catalogue.columns]
+    if missing:
+        raise SystemExit(f"Catalogue is missing columns: {missing}")
+    catalogue = catalogue[RESULTS_COLUMNS].sort_values(
+        ["provid", "solution_id"]
+    ).reset_index(drop=True)
+    return catalogue
 
-    Appending rows under a different header (e.g. an old or simulated file)
-    would corrupt the CSV, so the driver stops and asks to delete it.
+
+def print_catalogue(rows):
+    """Print the catalogue rows of one asteroid.
 
     Parameters
     ----------
-    results_csv : str
-        Path to the stage CSV.
-    columns : list of str
-        Expected columns (the driver RESULTS_COLUMNS).
+    rows : pandas.DataFrame
+        Catalogue rows of one provid.
 
     Returns
     -------
     None
-        Raises SystemExit if the header differs.
+        Writes the identifiers, observation summary and each solution.
 
     Examples
     --------
-    >>> check_results_header("outputs/orbits/orbits.csv", ["provid_vro", "provid_mpc"])
-    SystemExit: outputs/orbits/orbits.csv has columns [...], expected [...]. Delete it and run again.
+    >>> from contextlib import redirect_stdout
+    >>> from io import StringIO
+    >>> rows = pd.DataFrame({"provid": ["TEST"], "solution_id": [1],
+    ...     "provid_mpc": ["(1) Ceres"], "permid": [1], "n_obs": 10,
+    ...     "epoch_utc_ini": "2025-01-01 00:00:00",
+    ...     "epoch_utc_end": "2025-01-02 00:00:00", "a": [2.7],
+    ...     "orbit_class": ["MBA"], "p_rot_h": [5.0],
+    ...     "taxonomy_lsst": ["S"]})
+    >>> output = StringIO()
+    >>> with redirect_stdout(output):
+    ...     print_catalogue(rows)
+    >>> "orbit_class: MBA" in output.getvalue()
+    True
     """
-    header = list(pd.read_csv(results_csv, nrows=0).columns)
-    if header != list(columns):
-        raise SystemExit(
-            f"{results_csv} has columns {header}, expected {list(columns)}. "
-            "Delete it and run again."
+    first = rows.iloc[0]
+    print()
+    print("====================")
+    print(f"MVROC catalogue of {first['provid']}")
+    print("====================")
+    print(f"  provid_mpc   : {first['provid_mpc']}")
+    print(f"  permid       : {first['permid']}")
+    print(f"  provids_vro  : {first['provids_vro']}")
+    print(f"  n_obs        : {first['n_obs']}")
+    print(f"  epoch_utc    : {first['epoch_utc_ini']} -> {first['epoch_utc_end']}")
+    print(f"  a, e, incl   : {first['a']}, {first['e']}, {first['incl']}")
+    print(f"  orbit_class  : {first['orbit_class']}")
+    for _, row in rows.iterrows():
+        print(
+            f"  solution {row['solution_id']}: "
+            f"p_rot_h={row['p_rot_h']}  taxonomy={row['taxonomy_lsst']}"
         )
 
 # ---------------------------------------------------------------------------
-# Photometry loaders
+# Catalogue driver
 # ---------------------------------------------------------------------------
-def load_vro_mpc_alias_groups(path=None):
-    """Groups of VRO provids that share one MPC designation.
+def mvroc_mvroc():
+    """Write the MVROC catalogue from the command line.
 
-    Parameters
-    ----------
-    path : str, optional
-        CSV path (default outputs/crossmatches/crossmatches.csv).
+    Must be launched from the pipeline/ directory.
+    Stage: mvroc
+    Upstream: solutions, taxonomies, mocs, periodograms, orbits,
+    classification, crossmatches and MOI photometry
+    Downstream: none; last stage
 
-    Returns
-    -------
-    list of dict
-        Each dict has provid_mpc and provids (list of VRO names with
-        at least two aliases).
+    Command-line
+    ------------
+    Exactly one positional argument:
 
-    Examples
-    --------
-    >>> groups = load_vro_mpc_alias_groups()
-    >>> groups[0]["provids"]
-    ['...', '...']
-    """
-    path = path or VRO_MPC_CSV
-    table = pd.read_csv(path)
-    table["provid_vro"] = table["provid_vro"].astype(str).str.strip()
-    table["provid_mpc"] = table["provid_mpc"].astype(str).str.strip()
-    groups = []
-    for provid_mpc, part in table.groupby("provid_mpc", sort=False):
-        provids = [
-            p
-            for p in part["provid_vro"].tolist()
-            if p and p not in ("nan", "None")
-        ]
-        provids = list(dict.fromkeys(provids))
-        if len(provids) >= 2:
-            groups.append({"provid_mpc": str(provid_mpc), "provids": provids})
-    return groups
-
-def merge_dual_provids(df):
-    """Remap dual VRO names onto the alias with the most rows in df.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Photometry with a provid column.
-
-    Returns
-    -------
-    out : DataFrame
-        Copy of df with remapped provid values.
-    alias_map : dict
-        Mapping from original provid -> canonical provid.
+    * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
+    * all - every solution in solutions.csv
 
     Examples
     --------
-    >>> df = pd.read_parquet("outputs/mois/mois.parquet", columns=["provid"])
-    >>> out, alias_map = merge_dual_provids(df)
-    """
+    python mvroc.py "1981 US22"
+    python mvroc.py 1981_US22
+    python mvroc.py all
 
-    # --> Load the dual-provid alias groups from the CSV file.
-    print(f"  Reading {VRO_MPC_CSV} ...")
-    groups = load_vro_mpc_alias_groups()
+    Inputs
+    ------
+    outputs/solutions/solutions.csv
+        One row per retained photometric solution.
+    outputs/taxonomies/taxonomies.csv
+        Taxonomic result of each solution.
+    outputs/mocs/mocs.csv, outputs/periodograms/periodograms.csv
+        MOC selection and democratic period search.
+    outputs/orbits/orbits.csv, outputs/classification/classification.csv
+        Orbit used and orbital class.
+    outputs/crossmatches/crossmatches.csv
+        MPC designation, permanent number and Rubin aliases.
+    outputs/mois/mois.parquet, outputs/states/states.parquet
+        Observation times, band counts and absolute magnitude H.
 
-    # --> Count the number of observations per provid.
-    counts = df.groupby(df["provid"].astype(str).str.strip()).size()
-
-    # --> Create a mapping from original provid to the canonical provid.
-    alias_map = {}
-    for group in groups:
-        present = [p for p in group["provids"] if p in counts.index]
-        if len(present) < 2:
-            continue
-        canonical = max(present, key=lambda p: int(counts.loc[p]))
-        for provid in group["provids"]:
-            alias_map[provid] = canonical
-
-    # --> If no alias map was created, return the original DataFrame and an empty map.
-    if not alias_map:
-        return df.copy(), alias_map
-
-    # --> Remap the provid column to the canonical provid.
-    out = df.copy()
-    out["provid"] = (
-        out["provid"].astype(str).str.strip().map(lambda p: alias_map.get(p, p))
-    )
-
-    # --> Sort the data and return the remapped DataFrame and the alias map.
-    out = out.sort_values(
-        by=["provid", "band", "obstime"], ascending=[True, True, True]
-    ).reset_index(drop=True)
-
-    print(
-        f"  Dual-provid merge: {len(set(alias_map.values()))} objects from "
-        f"{VRO_MPC_CSV}"
-    )
-    return out, alias_map
-
-def load_moi_photometry():
-    """MOI light curves with absolute magnitude H from upstream stages.
-
-    Joins:
-
-    * Bands / errors / sky: outputs/mois/mois.parquet
-    * Absolute magnitude: outputs/states/states.parquet (on observation id)
-    * Dual-provid merge: outputs/crossmatches/crossmatches.csv
+    Outputs
+    -------
+    outputs/mvroc/mvroc.csv
+        One row per solution. Rewritten on every run.
+    outputs/mvroc/mvroc.log
+        Same text printed on screen.
 
     Returns
     -------
-    DataFrame
-        Photometry with columns including provid, band, mag,
-        rmsmag, H, obstime, night.
-
-    Examples
-    --------
-    >>> df = load_moi_photometry()
-    >>> df["provid"].nunique()
-    8000
+    None
+        Writes mvroc.csv and prints either one asteroid or the catalogue size.
     """
-    cols = [
-        "id",
-        "obstime",
-        "permid",
-        "provid",
-        "ra",
-        "dec",
-        "band",
-        "mag",
-        "rmsmag",
-    ]
+    # --> Check command-line arguments.
+    if len(sys.argv) != 2:
+        print('Usage: python mvroc.py "<provid>" | python mvroc.py all')
+        raise SystemExit(2)
 
-    print("Loading MOI photometry ...")
+    # --> Get the target provid.
+    target = sys.argv[1].strip()
+    if target.lower() != "all":
+        target = target.replace("_", " ")
 
-    # --> Load the MOI photometry key columns from the parquet file.
-    print(f"  Reading {MOI_OBS_PARQUET} ...")
-    df = pd.read_parquet(MOI_OBS_PARQUET, columns=cols)
-    print(f"    {len(df):,} rows, {df['provid'].nunique():,} provids")
+    # --> Check that every upstream product exists.
+    missing = [path for path in UPSTREAM_FILES if not os.path.isfile(path)]
+    if missing:
+        raise SystemExit("Missing upstream file: " + ", ".join(missing))
 
-    # --> Load the absolute magnitude H from the parquet file.
-    print(f"  Reading {STATE_PARQUET} (H, provid_mpc) ...")
-    state = pd.read_parquet(STATE_PARQUET, columns=["id", "H", "provid_mpc"])
-    state["id"] = pd.to_numeric(state["id"], errors="coerce")
-    df["id"] = pd.to_numeric(df["id"], errors="coerce")
-    state = state.dropna(subset=["id"]).drop_duplicates("id", keep="first")
-    df = df.merge(state, on="id", how="left")
-    n_h = int(df["H"].notna().sum())
-    print(f"    H matched for {n_h:,} / {len(df):,} rows")
+    # --> Create this stage's output directory and initialize logging.
+    os.makedirs(OUT_DIR, exist_ok=True)
+    log = open(LOG_FILE, "a", encoding="utf-8")
+    sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
-    # --> Clean up the data.
-    df["provid"] = df["provid"].astype(str).str.strip()
-    df = df[df["provid"].ne("") & df["provid"].ne("nan")].copy()
+    print(f"Output: {RESULTS_CSV}")
+    print(f"Log: {LOG_FILE}")
+    t0 = time.perf_counter()
 
-    # --> Add the MPC designation column.
-    df["mpc_designation"] = df["provid_mpc"].astype(str).str.strip()
-    df.loc[
-        df["mpc_designation"].isin(["", "nan", "None"]), "mpc_designation"
-    ] = pd.NA
+    # --> Reject an unknown provid before loading the MOI photometry.
+    solutions = pd.read_csv(SOLUTIONS_CSV, usecols=["provid"])
+    known = set(solutions["provid"].astype(str))
+    if target.lower() != "all" and target not in known:
+        raise SystemExit(f"Provid not found in {SOLUTIONS_CSV}: {target}")
 
-    # --> VRO sometimes stores a single letter ("r"); catalogue code uses "Lr".
-    df["band"] = df["band"].map(
-        lambda b: f"L{b}" if pd.notnull(b) and len(str(b)) == 1 else b
-    )
+    # --> Load the MOI photometry used for the observation summary.
+    photometry = mv.load_moi_photometry()
+    objects = object_table(photometry)
 
-    # --> Convert the columns to numeric.
-    for col in ("ra", "dec", "mag", "rmsmag", "H"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df["rmsmag"] = df["rmsmag"].where(
-        df["rmsmag"].notna() & (df["rmsmag"] > 0), MIN_MAG_ERROR
-    )
-
-    # --> Convert the time column to datetime and add the night column (date without time).
-    df["obstime"] = pd.to_datetime(df["obstime"])
-    df["night"] = df["obstime"].dt.floor("D")
-
-    # --> Merge dual-provid aliases.
-    df, alias_map = merge_dual_provids(df)
-
-    # --> Sort the data and add the alias map to the DataFrame attributes.
-    df = df.sort_values(
-        by=["provid", "band", "obstime"], ascending=[True, True, True]
-    ).reset_index(drop=True)
-    df.attrs["alias_map"] = alias_map
-
-    print(f"  Photometry ready: {len(df):,} rows, {df['provid'].nunique():,} objects")
-
-    return df
-
-def observation_counts(df):
-    """One row per provid with n_obs, richest first.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Photometry with a provid column.
-
-    Returns
-    -------
-    DataFrame
-        Columns provid, n_obs.
-
-    Examples
-    --------
-    >>> df = load_moi_photometry()
-    >>> observation_counts(df).head(1)
-       provid  n_obs
-    0  ...      ...
-    """
-    return (
-        df.groupby("provid", sort=False)
-        .size()
-        .reset_index(name="n_obs")
-        .sort_values("n_obs", ascending=False)
-        .reset_index(drop=True)
-    )
-
-def observation_window(df_ast):
-    """Start, end (UTC strings) and duration in days for one asteroid.
-
-    Parameters
-    ----------
-    df_ast : DataFrame
-        Rows for a single asteroid with an obstime column.
-
-    Returns
-    -------
-    ini : str
-        First epoch as YYYY-MM-DD HH:MM:SS, or "".
-    end : str
-        Last epoch as YYYY-MM-DD HH:MM:SS, or "".
-    duration : float
-        Span in days, or nan if times are missing.
-
-    Examples
-    --------
-    >>> df_obj = prepare_asteroid(load_moi_photometry(), "1981 US22")
-    >>> observation_window(df_obj)
-    ('2025-04-22 02:38:48', '2025-05-04 04:49:49', 12.09...)
-    """
-    t_min = df_ast["obstime"].min()
-    t_max = df_ast["obstime"].max()
-    ini = f"{t_min:%Y-%m-%d %H:%M:%S}" if pd.notna(t_min) else ""
-    end = f"{t_max:%Y-%m-%d %H:%M:%S}" if pd.notna(t_max) else ""
-    if pd.notna(t_min) and pd.notna(t_max):
-        duration = float((t_max - t_min).total_seconds() / 86400.0)
+    # --> Build the requested rows and rewrite mvroc.csv.
+    if target.lower() == "all":
+        catalogue = catalogue_rows(objects)
     else:
-        duration = float("nan")
-    return ini, end, duration
+        fresh = catalogue_rows(objects, [target])
+        if os.path.isfile(RESULTS_CSV):
+            previous = pd.read_csv(RESULTS_CSV)
+            previous = previous[previous["provid"].astype(str) != target]
+            catalogue = pd.concat([previous, fresh], ignore_index=True)
+            catalogue = catalogue[RESULTS_COLUMNS].sort_values(
+                ["provid", "solution_id"]
+            ).reset_index(drop=True)
+        else:
+            catalogue = fresh
 
-def prepare_asteroid(df, provid):
-    """Rows for one asteroid with t_days measured from the first epoch.
+    catalogue["permid"] = catalogue["permid"].astype("Int64")
+    catalogue.to_csv(RESULTS_CSV, index=False)
+    print(f"Wrote {len(catalogue):,} rows to {RESULTS_CSV}")
 
-    Parameters
-    ----------
-    df : DataFrame
-        Full MOI photometry.
-    provid : str
-        Asteroid name.
+    if target.lower() != "all":
+        print_catalogue(catalogue[catalogue["provid"].astype(str) == target])
+        print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
+        return
 
-    Returns
-    -------
-    DataFrame
-        Subset sorted by band and time, with a t_days column. Empty if the
-        provid is missing.
+    print()
+    print("====================")
+    print("MVROC catalogue summary")
+    print("====================")
+    print(f"Solutions: {len(catalogue):,}")
+    print(f"Asteroids: {catalogue['provid'].nunique():,}")
+    print(f"Columns: {len(catalogue.columns):,}")
+    print(f"With taxonomy: {int(catalogue['taxonomy_lsst'].ne('no data').sum()):,}")
+    print(f"orbit_class:")
+    print(catalogue.drop_duplicates("provid")["orbit_class"].value_counts().to_string())
+    print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
 
-    Examples
-    --------
-    >>> df = load_moi_photometry()
-    >>> df_obj = prepare_asteroid(df, "1981 US22")
-    >>> df_obj["t_days"].iloc[0]
-    0.0
-    """
 
-    #--> Filter to the target asteroid.
-    df_obj = df[df["provid"].astype(str) == str(provid)].copy()
-    if df_obj.empty:
-        return df_obj
-
-    #--> Sort the data and add the t_days column.
-    df_obj = df_obj.sort_values(["band", "obstime"]).reset_index(drop=True)
-    t0 = df_obj["obstime"].iloc[0]
-
-    #--> Create the t_days column as the time since the first observation.
-    df_obj["t_days"] = (df_obj["obstime"] - t0).dt.total_seconds() / 86400.0
-
-    return df_obj
-
-def band_counts(df_ast):
-    """Count points per LSST-like band (n_obs_u ... n_obs_y).
-
-    Parameters
-    ----------
-    df_ast : DataFrame
-        Rows for one asteroid with a band column (Lu/u, ...).
-
-    Returns
-    -------
-    dict of str to int
-
-    Examples
-    --------
-    >>> band_counts(pd.DataFrame({"band": ["Lr", "Lr", "Lg"]}))
-    {'n_obs_u': 0, 'n_obs_g': 1, 'n_obs_r': 2, 'n_obs_i': 0, 'n_obs_z': 0, 'n_obs_y': 0}
-    """
-    return {
-        f"n_obs_{b}": int((df_ast["band"].isin([f"L{b}", b])).sum())
-        for b in ("u", "g", "r", "i", "z", "y")
-    }
+if __name__ == "__main__":
+    mvroc_mvroc()

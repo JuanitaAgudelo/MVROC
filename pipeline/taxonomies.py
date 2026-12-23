@@ -3,7 +3,7 @@
 
 Stage: taxonomies
 Upstream: solutions (outputs/solutions/solutions.csv)
-Downstream: shapefit
+Downstream: mvroc
 
 Usage (always from the pipeline/ directory):
 
@@ -34,7 +34,7 @@ from matplotlib.patches import Rectangle
 from scipy.optimize import curve_fit
 from scipy.stats import chi2 as chi2_dist
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Taxonomies constants
@@ -958,7 +958,7 @@ def mvroc_taxonomies():
 
     Stage: taxonomies
     Upstream: solutions
-    Downstream: shapefit
+    Downstream: mvroc
 
     Command-line
     ------------

@@ -27,7 +27,7 @@ import pandas as pd
 from astropy.timeseries import LombScargleMultiband
 
 import foldings as fd
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Solutions constants

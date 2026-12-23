@@ -3,7 +3,7 @@
 
 Stage: orbits
 Upstream: outputs/crossmatches/crossmatches.csv, inputs/mpcorb_extended.dat.gz
-Downstream: states
+Downstream: classification
 
 Usage (always from the pipeline/ directory):
 
@@ -26,7 +26,7 @@ import time
 import numpy as np
 import pandas as pd
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Orbits constants
@@ -215,7 +215,7 @@ def mvroc_orbits():
     Stage: orbits
     Upstream: crossmatches (outputs/crossmatches/crossmatches.csv),
     inputs/mpcorb_extended.dat.gz
-    Downstream: states
+    Downstream: classification
 
     Command-line
     ------------

@@ -4,9 +4,10 @@ Living document for agents working under `pipeline/`. When conventions
 diverge, prefer the code and then update this file:
 
 - `pipeline/PATTERN.md` — layout, stages, data download, column schemas
-- `pipeline/mvroc.py` — shared helpers
-- `pipeline/crossmatches.py`, `orbits.py`, `states.py`, `mois.py`,
-  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py` — reference drivers
+- `pipeline/mvroc_common.py` — shared helpers
+- `pipeline/crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
+  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`,
+  `mvroc.py` — reference drivers
 
 ---
 
@@ -24,7 +25,7 @@ Produce:
 
 1. An executable `pipeline/<stage>.py` (cwd = `pipeline/`).
 2. Stage-local helpers in that same file.
-3. New routines in `mvroc.py` only if a **second** stage needs them.
+3. New routines in `mvroc_common.py` only if a **second** stage needs them.
 4. Outputs only under `outputs/<stage>/` (CSV, WebP figures, log).
 
 ---
@@ -54,9 +55,9 @@ Rules:
 Stage order (see `PATTERN.md` section 3):
 
 ```text
-inputs → crossmatches → orbits → states → mois
+inputs → crossmatches → orbits → classification → states → mois
   → periodograms → foldings → mocs → solutions → taxonomies
-  → shapefit
+  → mvroc
 ```
 
 If a historical procedure mixes several steps, split into thin drivers along
@@ -104,7 +105,7 @@ LOG_FILE = f"{OUT_DIR}/<stage>.log"
 RESULTS_COLUMNS = [...]
 ```
 
-Shared path constants live in `mvroc.py` (`INPUTS`, `OUTPUTS`,
+Shared path constants live in `mvroc_common.py` (`INPUTS`, `OUTPUTS`,
 `OBSERVATIONS_PARQUET`, `MPCORB_DAT`, `KERNELS`, `MOIS_PARQUET`,
 `STATES_PARQUET`, `CROSSMATCHES_CSV`, `ORBITS_CSV`, `MOCS_CSV`, …).
 
@@ -128,6 +129,7 @@ Figure stems:
 
 | Stage | Path |
 |-------|------|
+| classification | `outputs/classification/classification_figures/orbital_distribution.webp` |
 | periodograms | `outputs/periodograms/periodograms_figures/<provid>_periodogram.webp` |
 | foldings | `outputs/foldings/foldings_figures/<provid>_folding.webp` |
 | solutions | `outputs/solutions/solutions_figures/<provid>_solution.webp` |
@@ -135,9 +137,9 @@ Figure stems:
 
 ---
 
-## `mvroc.py` vs the driver
+## `mvroc_common.py` vs the driver
 
-**`mvroc.py` only** what more than one stage needs:
+**`mvroc_common.py` only** what more than one stage needs:
 
 - path constants
 - `load_moi_photometry`, `prepare_asteroid`, `observation_counts`, …
@@ -189,6 +191,8 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
   rewrites it. A single provid only prints the quality decision.
 - Exception: `mocs.csv` is rebuilt from the gallapp classification;
   `mocs_OI.py all` rewrites it. A single provid only prints the MOC decision.
+- Exception: `mvroc.csv` is the catalogue join; `mvroc.py` rewrites it every
+  run. A single provid replaces the rows of that asteroid.
 - Schema guard: call `mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)`
   at start so rows are never appended under an old header
 
@@ -264,7 +268,7 @@ python <stage>.py "1981 US22"
 ```text
 Convert procedure <NAME> into a new pipeline driver following
 pipeline/PATTERN.md, pipeline/.bin/AGENTS.md, and the style of
-pipeline/periodograms.py + pipeline/mvroc.py.
+pipeline/periodograms.py + pipeline/mvroc_common.py.
 
 Stage name: <stage>
 Upstream: <exact paths from PATTERN.md section 3>

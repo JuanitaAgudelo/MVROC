@@ -31,7 +31,7 @@ import pandas as pd
 from astropy.timeseries import LombScargleMultiband
 from scipy.signal import find_peaks
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Folding constants

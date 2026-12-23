@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 from astropy.timeseries import LombScargle, LombScargleMultiband
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Period-search constants

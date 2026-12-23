@@ -27,7 +27,7 @@ import time
 
 import pandas as pd
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # MOC constants

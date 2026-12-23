@@ -6,6 +6,8 @@
 STAGE_DIRS = \
 	outputs/crossmatches \
 	outputs/orbits \
+	outputs/classification \
+	outputs/classification/classification_figures \
 	outputs/states \
 	outputs/mois \
 	outputs/periodograms \
@@ -16,10 +18,11 @@ STAGE_DIRS = \
 	outputs/solutions \
 	outputs/solutions/solutions_figures \
 	outputs/taxonomies \
-	outputs/taxonomies/taxonomies_figures
+	outputs/taxonomies/taxonomies_figures \
+	outputs/mvroc
 
 # Stage names accepted by cleanstep (outputs/<STEP>).
-STAGES = crossmatches orbits states mois periodograms foldings mocs solutions taxonomies
+STAGES = crossmatches orbits classification states mois periodograms foldings mocs solutions taxonomies mvroc
 
 help:
 	@echo "MVROC pipeline"
