@@ -4,9 +4,10 @@ Living document for agents working under `pipeline/`. When conventions
 diverge, prefer the code and then update this file:
 
 - `pipeline/PATTERN.md` — layout, stages, data download, column schemas
-- `pipeline/mvroc.py` — shared helpers
-- `pipeline/crossmatches.py`, `orbits.py`, `states.py`, `periodograms.py`,
-  `foldings.py`, `solutions.py` — reference drivers
+- `pipeline/mvroc_common.py` — shared helpers
+- `pipeline/crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
+  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`,
+  `mvroc.py` — reference drivers
 
 ---
 
@@ -24,7 +25,7 @@ Produce:
 
 1. An executable `pipeline/<stage>.py` (cwd = `pipeline/`).
 2. Stage-local helpers in that same file.
-3. New routines in `mvroc.py` only if a **second** stage needs them.
+3. New routines in `mvroc_common.py` only if a **second** stage needs them.
 4. Outputs only under `outputs/<stage>/` (CSV, WebP figures, log).
 
 ---
@@ -54,8 +55,9 @@ Rules:
 Stage order (see `PATTERN.md` section 3):
 
 ```text
-inputs → crossmatches → orbits → states → mois
-  → periodograms → foldings → mocs → solutions → shapefit
+inputs → crossmatches → orbits → classification → states → mois
+  → periodograms → foldings → mocs → solutions → taxonomies
+  → mvroc
 ```
 
 If a historical procedure mixes several steps, split into thin drivers along
@@ -72,12 +74,13 @@ make install
 make get_gdrive_data
 ```
 
-Optional (only when refreshing public obs / MPCORB): `make get_public_data`.
+Optional (refresh public obs / MPCORB, and fetch SPICE kernels from Drive):
+`make get_public_data`.
 Without `make`: `python -m pip install -r .bin/requirements.txt`,
 `python .bin/get_gdrive_data.py`, `python .bin/get_public_data.py`.
 
-SPICE kernels for `states.py` are not downloaded: copy `naif0012.tls`,
-`gm_de440.tpc` and `de440s.bsp` from `code/kernels/` to `inputs/kernels/`.
+SPICE kernels for `states.py` (`naif0012.tls`, `gm_de440.tpc`, `de440s.bsp`)
+are downloaded by `make get_public_data` into `inputs/kernels/`.
 
 Details: `PATTERN.md` (**Getting the data**) and `QUICKSTART.md`.
 
@@ -102,7 +105,7 @@ LOG_FILE = f"{OUT_DIR}/<stage>.log"
 RESULTS_COLUMNS = [...]
 ```
 
-Shared path constants live in `mvroc.py` (`INPUTS`, `OUTPUTS`,
+Shared path constants live in `mvroc_common.py` (`INPUTS`, `OUTPUTS`,
 `OBSERVATIONS_PARQUET`, `MPCORB_DAT`, `KERNELS`, `MOIS_PARQUET`,
 `STATES_PARQUET`, `CROSSMATCHES_CSV`, `ORBITS_CSV`, `MOCS_CSV`, …).
 
@@ -117,7 +120,7 @@ Shared path constants live in `mvroc.py` (`INPUTS`, `OUTPUTS`,
 - Skip helper: `mv.already_in_outputs(provid, RESULTS_CSV)`; for many objects
   or a `provid_vro` key: `mv.provids_in_outputs(RESULTS_CSV, column)`
 - Single-object printout: `print_<algo>(...)` (`print_crossmatch`,
-  `print_orbit`, `print_state`)
+  `print_orbit`, `print_state`, `print_moi`)
 - Arrays: plural `s` suffix (`ts`, `ys`, `dys`)
 - Constants: `UPPER_CASE`
 - Prefer the literal `"H"` over a useless global `PROP = "H"`
@@ -126,15 +129,17 @@ Figure stems:
 
 | Stage | Path |
 |-------|------|
-| periodograms | `outputs/periodograms/<provid>_periodogram.webp` |
-| foldings | `outputs/foldings/<provid>_folding.webp` |
-| solutions | `outputs/solutions/<provid>_solution.webp` |
+| classification | `outputs/classification/classification_figures/orbital_distribution.webp` |
+| periodograms | `outputs/periodograms/periodograms_figures/<provid>_periodogram.webp` |
+| foldings | `outputs/foldings/foldings_figures/<provid>_folding.webp` |
+| solutions | `outputs/solutions/solutions_figures/<provid>_solution.webp` |
+| taxonomies | `outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp` |
 
 ---
 
-## `mvroc.py` vs the driver
+## `mvroc_common.py` vs the driver
 
-**`mvroc.py` only** what more than one stage needs:
+**`mvroc_common.py` only** what more than one stage needs:
 
 - path constants
 - `load_moi_photometry`, `prepare_asteroid`, `observation_counts`, …
@@ -158,11 +163,15 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
 ```
 
 - Underscores → spaces (`1981_US22` → `1981 US22`), except `all`.
+- `periodograms.py` and `foldings.py` also accept `all quiet`: the terminal
+  prints only the asteroid name and the elapsed line; the log keeps the
+  full text.
 - No argparse; no force / fig-dir flags.
 - Hard-code near-constant parameters.
 - `qplot=True` is fine when it separates science from plotting.
 - With a single provid, catalogue-wide stages (`crossmatches`, `orbits`,
-  `states`) print a per-object summary instead of the catalogue summary.
+  `states`, `mois`) print a per-object summary instead of the catalogue
+  summary.
 
 ---
 
@@ -178,6 +187,12 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
   every run, keeping rows of objects whose `orbit_hash` (provid_mpc, permid,
   epoch, elements) is unchanged (`flag_updated = 0`) and recomputing the rest
   (`flag_updated = 1`)
+- Exception: `mois.parquet` is a filtered observation subset; `mois.py all`
+  rewrites it. A single provid only prints the quality decision.
+- Exception: `mocs.csv` is rebuilt from the gallapp classification;
+  `mocs_OI.py all` rewrites it. A single provid only prints the MOC decision.
+- Exception: `mvroc.csv` is the catalogue join; `mvroc.py` rewrites it every
+  run. A single provid replaces the rows of that asteroid.
 - Schema guard: call `mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)`
   at start so rows are never appended under an old header
 
@@ -253,7 +268,7 @@ python <stage>.py "1981 US22"
 ```text
 Convert procedure <NAME> into a new pipeline driver following
 pipeline/PATTERN.md, pipeline/.bin/AGENTS.md, and the style of
-pipeline/periodograms.py + pipeline/mvroc.py.
+pipeline/periodograms.py + pipeline/mvroc_common.py.
 
 Stage name: <stage>
 Upstream: <exact paths from PATTERN.md section 3>

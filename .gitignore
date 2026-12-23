@@ -9,6 +9,7 @@ test_dev
 **/output/*
 **/*.err
 **/*.log
+**/tmp/
 code/figures/figures_*
 # Local gallapp checkout symlink (keep on disk; never commit to GitHub).
 gallapp
@@ -25,7 +26,17 @@ pipeline/gdrive-repo
 *.parquet
 # Large raw inputs under pipeline/inputs/.
 *.dat.gz
+pipeline/inputs
 pipeline/inputs/*
+**/*.backup
+
+# Pipeline stage outputs stay local. Nothing under pipeline/outputs/ is
+# published on GitHub. Exported products go to products/, and to
+# gdrive-repo/mvroc-pipeline-data/outputs when that export is made.
+pipeline/outputs/
+pipeline/outputs/**
 
 # Private comparison with Carruba et al. (2026) and DES (notebooks, figures, comparison-only functions).
 code/carruba_comparison/
+
+paper/*

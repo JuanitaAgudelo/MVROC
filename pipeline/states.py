@@ -6,6 +6,10 @@ Upstream: outputs/orbits/orbits.csv, inputs/obs_sbn_X05_full.parquet,
 inputs/kernels/ (SPICE)
 Downstream: mois, photometry (mv.load_moi_photometry)
 
+This stage runs after classification. classification.csv records the
+orbital class of each provid_vro. states.py uses the epoch and elements
+of orbits.csv.
+
 Usage (always from the pipeline/ directory):
 
     python states.py "1981 US22"
@@ -36,7 +40,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import spiceypy
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # States constants
@@ -324,6 +328,9 @@ def mvroc_states():
     Upstream: orbits (outputs/orbits/orbits.csv),
     inputs/obs_sbn_X05_full.parquet, inputs/kernels/
     Downstream: mois, photometry (mv.load_moi_photometry)
+
+    Runs after classification. classification.csv records the orbital
+    class. states.py uses the epoch and elements of orbits.csv.
 
     Command-line
     ------------

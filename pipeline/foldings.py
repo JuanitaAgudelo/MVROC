@@ -10,12 +10,15 @@ Usage (always from the pipeline/ directory):
     python foldings.py "1981 US22"
     python foldings.py 1981_US22
     python foldings.py all
+    python foldings.py all quiet
 
 Upstream: periodograms (and through it crossmatches, orbits, states, mois).
 Reads photometry via mv.load_moi_photometry() and voted periods from
 outputs/periodograms/periodograms.csv. Writes outputs/foldings/:
-foldings.csv, *_folding.webp and foldings.log. One CSV row per plotted
-two-peak solution, with color columns at the end.
+foldings.csv, foldings_figures/*_folding.webp and foldings.log. With
+all quiet the terminal shows only the asteroid name and the elapsed line;
+the log keeps the full text. One CSV row per plotted two-peak solution,
+with color columns at the end.
 """
 
 import os
@@ -28,12 +31,14 @@ import pandas as pd
 from astropy.timeseries import LombScargleMultiband
 from scipy.signal import find_peaks
 
-import mvroc as mv
+import mvroc_common as mv
 
 # ---------------------------------------------------------------------------
 # Folding constants
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/foldings"
+FIG_DIR = f"{OUT_DIR}/foldings_figures"
+QUIET = False  # all quiet: terminal shows only name and elapsed
 RESULTS_CSV = f"{OUT_DIR}/foldings.csv"
 LOG_FILE = f"{OUT_DIR}/foldings.log"
 UPSTREAM_CSV = "outputs/periodograms/periodograms.csv"
@@ -858,7 +863,7 @@ def mvroc_folding_plot(
             ax.set_xlabel("Phase at the rotation period (2P)")
     fig.suptitle(f"Multiband 2-peak comparison of {provid} (H)", fontsize=12)
 
-    path = f"{OUT_DIR}/{mv.slug(provid)}_folding.webp"
+    path = f"{FIG_DIR}/{mv.slug(provid)}_folding.webp"
     mv.save_figure(fig, path)
     print(f"  folding: {path}")
     return path
@@ -896,7 +901,8 @@ def mvroc_folding_asteroid(df, provid, candidates, qplot=True):
     >>> cands = candidates_from_periods_dem_h("Lr=2.94,Lg=2.77")
     >>> rows = mvroc_folding_asteroid(df, "1981 US22", cands)
     """
-    print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+    if not QUIET:
+        print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
     df_obj = mv.prepare_asteroid(df, provid)
     if df_obj.empty:
         print("  skip: no photometric observations in MOI photometry")
@@ -1123,16 +1129,19 @@ def mvroc_foldings():
 
     Command-line
     ------------
-    Exactly one positional argument:
+    One target, and optionally quiet with all:
 
     * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
     * all - process every asteroid listed in periodograms.csv
+    * all quiet - same catalogue run; the terminal prints only the
+      asteroid name and the elapsed line. The log keeps the full text.
 
     Examples
     --------
     python foldings.py "1981 US22"
     python foldings.py 1981_US22
     python foldings.py all
+    python foldings.py all quiet
 
     Inputs
     ------
@@ -1146,30 +1155,46 @@ def mvroc_foldings():
     -------
     outputs/foldings/foldings.csv
         One row per plotted two-peak solution, with color columns.
-    outputs/foldings/<provid>_folding.webp
+    outputs/foldings/foldings_figures/<provid>_folding.webp
         Folded comparison figure (selected panel plus other two-peak votes).
     outputs/foldings/foldings.log
-        Same text as the terminal.
+        Full run text. With all quiet the terminal is shorter.
 
     Returns
     -------
     None
     """
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python foldings.py "<provid>" | python foldings.py all')
+    args = [arg.strip() for arg in sys.argv[1:]]
+    quiet = False
+    if len(args) == 2 and args[0].lower() == "all" and args[1].lower() == "quiet":
+        target = "all"
+        quiet = True
+    elif len(args) == 1 and args[0].lower() == "all quiet":
+        target = "all"
+        quiet = True
+    elif len(args) == 1:
+        target = args[0]
+    else:
+        print(
+            'Usage: python foldings.py "<provid>" | '
+            "python foldings.py all | python foldings.py all quiet"
+        )
         raise SystemExit(2)
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
+    global QUIET
+    QUIET = quiet
+
     # --> Create the output directory and set up logging.
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
-    # --> Mirror all print() output to the log file and to the terminal.
-    sys.stdout = mv.LogOutput(sys.__stdout__, log)
+    # --> Mirror print() output to the log file and to the terminal.
+    screen_and_log = mv.LogOutput(sys.__stdout__, log)
+    sys.stdout = screen_and_log
 
     if not os.path.isfile(UPSTREAM_CSV):
         raise SystemExit(
@@ -1212,9 +1237,19 @@ def mvroc_foldings():
 
     for i, (_, row_up) in enumerate(upstream.iterrows(), start=1):
         provid = str(row_up["provid"])
+        if quiet:
+            print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+            sys.stdout = log
         if mv.already_in_outputs(provid, RESULTS_CSV):
             print(f"{provid}: already in foldings.csv, skip")
             skipped.append(provid)
+            if quiet:
+                sys.stdout = screen_and_log
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"  elapsed: {elapsed / 60.0:.1f} m ({i}/{len(upstream)}), "
+                    f"ok={len(succeeded)}, fail={len(failed)}"
+                )
             continue
         # --> Fold the democratic vote candidates for this asteroid.
         candidates = candidates_from_periods_dem_h(row_up["periods_dem_h"])
@@ -1223,6 +1258,8 @@ def mvroc_foldings():
             succeeded.append(provid)
         else:
             failed.append(provid)
+        if quiet:
+            sys.stdout = screen_and_log
         elapsed = time.perf_counter() - t0
         print(
             f"  elapsed: {elapsed / 60.0:.1f} m ({i}/{len(upstream)}), "

@@ -75,8 +75,8 @@ make get_gdrive_data
 Without `make` (e.g. Windows), run `python -m pip install -r .bin/requirements.txt`
 and `python .bin/get_gdrive_data.py` from `pipeline/`.
 
-The SPICE kernels (used by `states.py`) are not downloaded by any target; copy
-them from [`code/kernels/`](code/kernels/) into `pipeline/inputs/kernels/`.
+The SPICE kernels (used by `states.py`) are downloaded by `make get_public_data`
+from Google Drive into `pipeline/inputs/kernels/`.
 
 Details: [`pipeline/QUICKSTART.md`](pipeline/QUICKSTART.md) and
 [`pipeline/PATTERN.md`](pipeline/PATTERN.md) (section **Getting the data**).
