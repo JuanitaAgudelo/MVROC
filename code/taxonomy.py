@@ -7,11 +7,13 @@ Method
 ------
 - Reflectance normalised to g for a band f, with the LSST AB solar magnitudes:
       R_f = 10^(-0.4 [(m_f - m_g) - (M_f_sun - M_g_sun)])      (R_g = 1)
-  and its error by propagation, sigma_R_f = 0.4 ln10 R_f sigma_m_f.
-- gri slope: weighted straight-line fit R(lam) = a + b lam through R_g, R_r, R_i at the LSST effective
-  wavelengths (scipy curve_fit, sigma = reflectance errors); slope = 1e4 b [%/100nm], with its error,
+  and its error from the colour f - g, sigma_R_f = 0.4 ln10 R_f sigma_(f-g), sigma_(f-g)^2 = sigma_f^2 + sigma_g^2
+  (R_g = 1 exactly; R_r and R_i correlated through sigma_g).
+- gri slope: weighted straight-line fit R(lam) = a + b lam at the LSST effective wavelengths, anchored at
+  R_g = 1, with the covariance of R_r and R_i (scipy curve_fit); slope = 1e4 b [%/100nm], with its error,
   chi2 and p-value.
-- i-z: transformed from LSST to SDSS (the system of the boxes) with iz_lsst_to_sdss.
+- i-z: LSST colour of the asteroid minus the solar LSST colour, (i-z)' = (i-z)_ast - (i-z)_sun
+  (iz_solar_corrected).
 - Class: probability of each box from Monte Carlo draws of (slope, i-z) with their errors.
 
 The comparison code (SDSS parameters, Carruba slope formula, unweighted fit, SsODNet queries) lives in
@@ -30,6 +32,14 @@ LAM_LSST = {'u': 372.4, 'g': 480.7, 'r': 622.1, 'i': 755.9, 'z': 868.0, 'y': 975
 
 # Solar absolute magnitudes, LSST AB
 M_SUN_LSST = {'g': -26.52, 'r': -26.93, 'i': -27.05, 'z': -27.07}
+
+# Solar i-z colour, LSST AB (from M_SUN_LSST): 0.02 mag
+IZ_SUN_LSST = M_SUN_LSST['i'] - M_SUN_LSST['z']
+
+
+def iz_solar_corrected(i_z, iz_sun=IZ_SUN_LSST):
+    """(i-z)' = (i-z)_ast - (i-z)_sun, both LSST. The solar colour is taken as exact, so the error is unchanged."""
+    return np.asarray(i_z, dtype=float) - iz_sun
 
 _K = 0.4 * np.log(10)  # d(10^(-0.4 x))/dx = -_K * 10^(-0.4 x)
 
@@ -54,26 +64,37 @@ def reflectance_err(R, m_err):
     return _K * np.abs(np.asarray(R, dtype=float)) * np.asarray(m_err, dtype=float)
 
 
-def gri_reflectances(m_g, m_r, m_i, m_g_err, m_r_err, m_i_err, m_sun=M_SUN_LSST):
+def gri_reflectances(m_g, m_r, m_i, m_g_err, m_r_err, m_i_err, m_sun=M_SUN_LSST, rg_err=None, ig_err=None):
     """Reflectances in g, r, i and their 1-sigma errors from the magnitude of each band (e.g. H per band).
 
         R_f = 10^(-0.4 [(m_f - m_g) - (M_f_sun - M_g_sun)])      (R_g = 1)
 
-    The measured m_g only sets the normalisation (a constant), so every band keeps its own error:
-        sigma_R_f = 0.4 ln10 R_f sigma_m_f
-    and the three points are independent (sigma_R_g = 0.4 ln10 sigma_m_g).
-    Returns a DataFrame with R_g, R_r, R_i, R_g_err, R_r_err, R_i_err.
+    R_f depends on the colour f - g, so its error is that of the colour:
+        sigma_R_f = 0.4 ln10 R_f sigma_(f-g),    sigma_(f-g)^2 = sigma_f^2 + sigma_g^2
+    rg_err, ig_err: errors of the colours r-g and i-g when they are known directly (e.g. from a catalogue);
+    they replace sigma_f^2 + sigma_g^2.
+    R_g = 1 by definition, so sigma_R_g = 0. R_r and R_i share m_g, so they are correlated:
+        Cov(R_r, R_i) = (0.4 ln10)^2 R_r R_i sigma_g^2
+    Returns a DataFrame with R_g, R_r, R_i, R_g_err, R_r_err, R_i_err, R_ri_cov.
     """
     index = getattr(m_g, 'index', None)
     m = {'g': np.atleast_1d(np.asarray(m_g, dtype=float)), 'r': np.atleast_1d(np.asarray(m_r, dtype=float)),
          'i': np.atleast_1d(np.asarray(m_i, dtype=float))}
     e = {'g': np.atleast_1d(np.asarray(m_g_err, dtype=float)), 'r': np.atleast_1d(np.asarray(m_r_err, dtype=float)),
          'i': np.atleast_1d(np.asarray(m_i_err, dtype=float))}
+    direct = {'r': rg_err, 'i': ig_err}
     out = {}
     for b in 'gri':
         out[f'R_{b}'] = reflectance(m[b] - m['g'], m_sun[b], m_sun['g'])
     for b in 'gri':
-        out[f'R_{b}_err'] = reflectance_err(out[f'R_{b}'], e[b])
+        if b == 'g':
+            color_err = np.zeros_like(e['g'])
+        elif direct[b] is not None:
+            color_err = np.atleast_1d(np.asarray(direct[b], dtype=float))
+        else:
+            color_err = np.sqrt(e[b] ** 2 + e['g'] ** 2)
+        out[f'R_{b}_err'] = reflectance_err(out[f'R_{b}'], color_err)
+    out['R_ri_cov'] = _K ** 2 * out['R_r'] * out['R_i'] * e['g'] ** 2
     return pd.DataFrame(out, index=index)
 
 
@@ -81,22 +102,35 @@ def _line(x, a, b):
     return a + b * x
 
 
-def gri_slope_fit(R, R_err, lam=LAM_LSST, bands=('g', 'r', 'i')):
+def _through_g(dx, b):
+    return b * dx
+
+
+def gri_slope_fit(R, R_err, lam=LAM_LSST, bands=('g', 'r', 'i'), R_ri_cov=None):
     """gri slope from a weighted linear fit R(lam) = a + b lam of the reflectances, with scipy curve_fit.
 
     R, R_err : arrays of shape (n, 3) or (3,) (or DataFrames) with the reflectances and their 1-sigma
                errors, columns in the order of `bands`.
-    The wavelengths are taken as exact (no error); sigma = R_err with absolute_sigma=True, so the errors
-    of a and b come only from the reflectance errors (covariance matrix of the fit).
+    R_ri_cov : optional covariance of R_r and R_i (from gri_reflectances), one value per object.
+    The wavelengths are taken as exact (no error); absolute_sigma=True, so the errors of a and b come only
+    from the reflectance errors (covariance matrix of the fit).
+
+    Two cases:
+    - sigma_R_g = 0 (R_g = 1 exactly, errors from the colours f - g): the line goes through (lam_g, 1) and
+      only b is fitted, R_f - 1 = b (lam_f - lam_g) for f = r, i, with the full 2x2 covariance of R_r, R_i
+      (diagonal sigma_R_r^2, sigma_R_i^2, off-diagonal R_ri_cov). Then a = 1 - b lam_g,
+      sigma_a = lam_g sigma_b, Cov(a, b) = -lam_g sigma_b^2. chi2 = r^T C^-1 r, ndof = 2 - 1 = 1.
+    - all errors > 0 and no covariance: ordinary weighted fit of a and b through the three points
+      (ndof = 3 - 2 = 1).
 
     Returns a DataFrame, one row per object:
         slope, slope_err          1e4 b [%/100nm]  (R normalised to g)
         intercept, intercept_err  a (reflectance at lam = 0)
         cov_ab                    covariance of a and b (b in %/100nm)
-        chi2, ndof                sum(((R - a - b lam) / R_err)^2), n_points - 2
+        chi2, ndof
         p_value                   P(chi2_ndof >= chi2): probability of a chi2 this large if the line is right
                                   and the errors are correct (small p = poor fit; p < 0.05 <=> chi2 > 3.84)
-    Rows with a missing value or a non-positive error get NaN.
+    Rows with a missing value or a negative error get NaN.
     """
     from scipy.optimize import curve_fit
     from scipy.stats import chi2 as chi2_dist
@@ -104,56 +138,39 @@ def gri_slope_fit(R, R_err, lam=LAM_LSST, bands=('g', 'r', 'i')):
     x = np.array([lam[b] for b in bands], dtype=float)
     R = np.atleast_2d(np.asarray(R, dtype=float))
     E = np.atleast_2d(np.asarray(R_err, dtype=float))
+    C_ri = np.zeros(len(R)) if R_ri_cov is None else np.atleast_1d(np.asarray(R_ri_cov, dtype=float))
     nan = dict(slope=np.nan, slope_err=np.nan, intercept=np.nan, intercept_err=np.nan,
-               cov_ab=np.nan, chi2=np.nan, ndof=len(x) - 2, p_value=np.nan)
+               cov_ab=np.nan, chi2=np.nan, ndof=1, p_value=np.nan)
     rows = []
-    for y, e in zip(R, E):
-        if not (np.all(np.isfinite(y)) and np.all(np.isfinite(e)) and np.all(e > 0)):
+    for y, e, c in zip(R, E, C_ri):
+        if not (np.all(np.isfinite(y)) and np.all(np.isfinite(e)) and np.isfinite(c)
+                and np.all(e[1:] > 0) and e[0] >= 0):
             rows.append(nan)
             continue
-        p0 = np.polyfit(x, y, 1)[::-1]
-        popt, pcov = curve_fit(_line, x, y, p0=p0, sigma=e, absolute_sigma=True)
-        chi2 = float(np.sum(((y - _line(x, *popt)) / e) ** 2))
-        ndof = len(x) - 2
-        rows.append(dict(slope=1e4 * popt[1], slope_err=1e4 * np.sqrt(pcov[1, 1]),
-                         intercept=popt[0], intercept_err=np.sqrt(pcov[0, 0]),
-                         cov_ab=1e4 * pcov[0, 1], chi2=chi2, ndof=ndof,
+        if e[0] == 0:
+            # line anchored at (lam_g, R_g = 1); r and i with their full covariance
+            dx = x[1:] - x[0]
+            dy = y[1:] - y[0]
+            cov = np.array([[e[1] ** 2, c], [c, e[2] ** 2]])
+            p0 = [np.sum(dx * dy) / np.sum(dx * dx)]
+            popt, pcov = curve_fit(_through_g, dx, dy, p0=p0, sigma=cov, absolute_sigma=True)
+            b, vb = popt[0], pcov[0, 0]
+            res = dy - b * dx
+            chi2 = float(res @ np.linalg.solve(cov, res))
+            ndof = 1
+            a, va, cab = y[0] - b * x[0], x[0] ** 2 * vb, -x[0] * vb
+        else:
+            p0 = np.polyfit(x, y, 1)[::-1]
+            popt, pcov = curve_fit(_line, x, y, p0=p0, sigma=e, absolute_sigma=True)
+            a, b = popt
+            va, vb, cab = pcov[0, 0], pcov[1, 1], pcov[0, 1]
+            chi2 = float(np.sum(((y - _line(x, a, b)) / e) ** 2))
+            ndof = len(x) - 2
+        rows.append(dict(slope=1e4 * b, slope_err=1e4 * np.sqrt(vb),
+                         intercept=a, intercept_err=np.sqrt(va),
+                         cov_ab=1e4 * cab, chi2=chi2, ndof=ndof,
                          p_value=float(chi2_dist.sf(chi2, ndof))))
     return pd.DataFrame(rows)
-
-
-# --------------------------------------------------------------------------
-# LSST to SDSS colour transformation
-# --------------------------------------------------------------------------
-# Band transformations, with x = (g-i)_SDSS:
-#   g_LSST = g_SDSS - 0.062 x + 0.007
-#   i_LSST = i_SDSS - 0.010 x + 0.019
-#   z_LSST = z_SDSS + 0.020 x + 0.032
-# which give
-#   (g-i)_LSST = 0.948 x - 0.012
-#   (i-z)_LSST = (i-z)_SDSS - 0.030 x - 0.013
-_IZ_K = 0.030 / 0.948     # d(i-z)_SDSS / d(g-i)_LSST
-
-
-def gi_lsst_to_sdss(g_i):
-    """(g-i)_SDSS = [(g-i)_LSST + 0.012] / 0.948."""
-    return (np.asarray(g_i, dtype=float) + 0.012) / 0.948
-
-
-def iz_lsst_to_sdss(i_z, g_i):
-    """(i-z)_SDSS = (i-z)_LSST + 0.030 (g-i)_SDSS + 0.013, from the LSST colours i_z and g_i."""
-    return np.asarray(i_z, dtype=float) + 0.030 * gi_lsst_to_sdss(g_i) + 0.013
-
-
-def iz_lsst_to_sdss_err(i_z_err, g_err, i_err):
-    """1-sigma error of iz_lsst_to_sdss by error propagation (transformation coefficients taken as exact).
-
-    With k = 0.030 / 0.948, (i-z)_SDSS = (i-z)_LSST + k (g-i)_LSST + const. Both colours contain i, so
-    Cov[(i-z), (g-i)] = -sigma_i^2 and
-        sigma^2 = sigma_iz^2 + k^2 (sigma_g^2 + sigma_i^2) - 2 k sigma_i^2
-    """
-    v_iz, v_g, v_i = (np.asarray(e, dtype=float) ** 2 for e in (i_z_err, g_err, i_err))
-    return np.sqrt(v_iz + _IZ_K ** 2 * (v_g + v_i) - 2 * _IZ_K * v_i)
 
 
 # --------------------------------------------------------------------------
@@ -189,25 +206,47 @@ UNCLASSIFIED = 'unclassified'   # most of the probability falls outside every bo
 NO_DATA = 'no data'             # slope or i-z missing
 
 
-# Classification regions. Several boxes overlap; each overlap belongs to one class, so every
-# point of the plane has exactly one class (or none). The first box in this list that contains
-# the point wins:
-#   B over C (B lies inside C)        X over C and D (C/X and D/X overlaps are X)
-#   Q over S and C                    L over D (thin D/L strip at i-z 0.080-0.085)
-#   A over S
-REGION_PRIORITY = ['B', 'Q', 'A', 'X', 'L', 'C', 'D', 'S', 'V']
+# Classification regions: the boxes overlap, so the class of a point is assigned with a decision tree.
+# Each branch starts from a parent box; a point inside the parent is checked against the child boxes
+# in order, and the first child that contains it gives the class. If no child contains it, it takes
+# the class of the parent:
+#   C -> B -> X : in C and in B -> B; else in X -> X; else C   (so the C/Q corner is C)
+#   D -> X -> L : in D and in X -> X; else in L -> L; else D    (so the thin D/L strip is L)
+#   S -> Q -> A : in S and in Q -> Q; else in A -> A; else S
+# A point outside C, D and S takes the class of the box that contains it (X, L, V, B, Q or A; these do
+# not overlap each other outside C, D and S, except on shared edges, resolved in the order of OTHER_BOXES).
+DECISION_TREE = [('C', ('B', 'X')), ('D', ('X', 'L')), ('S', ('Q', 'A'))]
+OTHER_BOXES = ['X', 'L', 'V', 'B', 'Q', 'A']
+REGION_CLASSES = list(TAXO_BOXES)   # class order of the region index
+
+
+def in_box(cls, x, y):
+    """True where (x, y) = (gri slope, i-z) is inside the box of class cls (edges included)."""
+    x0, x1, y0, y1 = TAXO_BOXES[cls][:4]
+    return (x0 <= x) & (x <= x1) & (y0 <= y) & (y <= y1)
 
 
 def region_index(x, y):
-    """Index into REGION_PRIORITY of the region containing each point (-1 = outside every box).
+    """Index into REGION_CLASSES of the class of each point, from the decision tree (-1 = outside every box).
 
     x, y: arrays (or scalars) of gri slope and i-z.
     """
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
-    out = np.full(np.broadcast(x, y).shape, -1, dtype=int)
-    for k in range(len(REGION_PRIORITY) - 1, -1, -1):   # lowest priority first, overwritten by higher
-        x0, x1, y0, y1 = TAXO_BOXES[REGION_PRIORITY[k]][:4]
-        out[(x0 <= x) & (x <= x1) & (y0 <= y) & (y <= y1)] = k
+    shape = np.broadcast(x, y).shape
+    idx = {c: REGION_CLASSES.index(c) for c in REGION_CLASSES}
+    out = np.full(shape, -1, dtype=int)
+    free = np.ones(shape, dtype=bool)                  # not yet assigned
+    for parent, children in DECISION_TREE:
+        in_parent = free & in_box(parent, x, y)
+        cls = np.full(shape, idx[parent])
+        for child in reversed(children):               # reversed: the first child in the list wins
+            cls[in_box(child, x, y)] = idx[child]
+        out[in_parent] = cls[in_parent]
+        free &= ~in_parent
+    for c in OTHER_BOXES:                              # outside C, D and S
+        m = free & in_box(c, x, y)
+        out[m] = idx[c]
+        free &= ~m
     return out
 
 
@@ -217,7 +256,7 @@ def class_probabilities(slope, iz, slope_err=0.0, iz_err=0.0, sys_slope=SYS_SLOP
 
     The true position is drawn n_mc times from a Gaussian centred on (slope, iz) with
         sigma_slope = sqrt(slope_err^2 + sys_slope^2),  sigma_iz = sqrt(iz_err^2 + sys_iz^2)
-    and each draw votes for the class of the region that contains it (see REGION_PRIORITY:
+    and each draw votes for the class of the region that contains it (see DECISION_TREE:
     overlaps of boxes belong to one class), or for 'none' if it is outside every box.
 
     Returns (dict {class: probability}, probability of 'none'). The values add up to 1.
@@ -229,8 +268,8 @@ def class_probabilities(slope, iz, slope_err=0.0, iz_err=0.0, sys_slope=SYS_SLOP
     y = iz + np.hypot(ze, sys_iz) * rng.standard_normal(n_mc)
 
     k = region_index(x, y)
-    counts = np.bincount(k[k >= 0], minlength=len(REGION_PRIORITY)) / n_mc
-    P = {c: float(counts[REGION_PRIORITY.index(c)]) for c in TAXO_BOXES}
+    counts = np.bincount(k[k >= 0], minlength=len(REGION_CLASSES)) / n_mc
+    P = {c: float(counts[REGION_CLASSES.index(c)]) for c in TAXO_BOXES}
     return P, float((k < 0).mean())
 
 
@@ -300,7 +339,7 @@ def plot_taxonomy(points, title=None, ax=None, legend=True, auto_limits=True,
         ys = np.linspace(-0.665, 0.330, 996)
         k = region_index(xs[None, :], ys[:, None])
         rgba = np.zeros(k.shape + (4,))
-        for i, cls in enumerate(REGION_PRIORITY):
+        for i, cls in enumerate(REGION_CLASSES):
             rgba[k == i] = to_rgba(TAXO_BOXES[cls][4], alpha=region_alpha)
         ax.imshow(rgba, extent=(xs[0], xs[-1], ys[0], ys[-1]), origin='lower', aspect='auto',
                   interpolation='nearest', zorder=0)
