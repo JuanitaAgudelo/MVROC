@@ -17,8 +17,9 @@ R_i normalised to g with the LSST AB solar magnitudes, gri slope from a
 weighted straight-line fit anchored at R_g = 1, (i-z)' = (i-z)_ast -
 (i-z)_sun, and class from the boxes of Carruba et al. (2026) with Monte
 Carlo probabilities (method of code/taxonomies_classification.ipynb).
-Writes outputs/taxonomies/: taxonomies.csv, *_taxonomy.webp,
-taxonomies_overview.webp and taxonomies.log. One CSV row per solution.
+Writes outputs/taxonomies/: taxonomies.csv,
+taxonomies_figures/*_taxonomy.webp, taxonomies_figures/taxonomies_overview.webp
+and taxonomies.log. One CSV row per solution.
 """
 
 import os
@@ -39,9 +40,10 @@ import mvroc as mv
 # Taxonomies constants
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/taxonomies"
+FIG_DIR = f"{OUT_DIR}/taxonomies_figures"
 RESULTS_CSV = f"{OUT_DIR}/taxonomies.csv"
 LOG_FILE = f"{OUT_DIR}/taxonomies.log"
-OVERVIEW_FIG = f"{OUT_DIR}/taxonomies_overview.webp"
+OVERVIEW_FIG = f"{FIG_DIR}/taxonomies_overview.webp"
 UPSTREAM_CSV = mv.SOLUTIONS_CSV
 UPSTREAM_COLUMNS = [
     "provid",
@@ -641,8 +643,8 @@ def mvroc_taxonomy_plot(provid, rows, label):
     >>> sol = sols[sols["provid"] == "1972 TC2"].iloc[0]
     >>> row = {"provid": "1972 TC2", "solution_id": 1, **mvroc_taxonomy_solution(sol)}
     >>> mvroc_taxonomy_plot("1972 TC2", [row], "indeterminate")
-      taxonomy: outputs/taxonomies/1972_TC2_taxonomy.webp
-    'outputs/taxonomies/1972_TC2_taxonomy.webp'
+      taxonomy: outputs/taxonomies/taxonomies_figures/1972_TC2_taxonomy.webp
+    'outputs/taxonomies/taxonomies_figures/1972_TC2_taxonomy.webp'
     """
     fig, (ax, axf) = plt.subplots(2, 1, figsize=(12, 13), layout="constrained")
     taxonomy_plane(
@@ -750,7 +752,7 @@ def mvroc_taxonomy_plot(provid, rows, label):
         ) + ")"
     fig.suptitle(f"Taxonomy of {provid} - {status}", fontsize=15)
 
-    path = f"{OUT_DIR}/{mv.slug(provid)}_taxonomy.webp"
+    path = f"{FIG_DIR}/{mv.slug(provid)}_taxonomy.webp"
     mv.save_figure(fig, path)
     print(f"  taxonomy: {path}")
     return path
@@ -776,8 +778,8 @@ def mvroc_taxonomy_overview_plot(df):
     --------
     >>> data = print_taxonomies_summary(pd.read_csv(RESULTS_CSV))
     >>> mvroc_taxonomy_overview_plot(data)
-    Overview: outputs/taxonomies/taxonomies_overview.webp
-    'outputs/taxonomies/taxonomies_overview.webp'
+    Overview: outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp
+    'outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp'
     """
     fig, (ax, axn) = plt.subplots(2, 1, figsize=(12, 14), layout="constrained")
 
@@ -983,9 +985,9 @@ def mvroc_taxonomies():
     outputs/taxonomies/taxonomies.csv
         One row per solution: reflectances, gri slope fit, (i-z)', class and
         class probabilities (no data when a color is missing).
-    outputs/taxonomies/<provid>_taxonomy.webp
+    outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp
         Taxonomy plane and reflectance fit of every solution.
-    outputs/taxonomies/taxonomies_overview.webp
+    outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp
         Classified solutions of the whole catalogue (written with all).
     outputs/taxonomies/taxonomies.log
         Same text as the terminal.
@@ -1005,7 +1007,7 @@ def mvroc_taxonomies():
         target = target.replace("_", " ")
 
     # --> Create the output directory and set up logging.
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
     # --> Mirror all print() output to the log file and to the terminal.
     sys.stdout = mv.LogOutput(sys.__stdout__, log)

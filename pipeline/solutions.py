@@ -13,7 +13,8 @@ Usage (always from the pipeline/ directory):
 
 Reads retained periods from outputs/mocs/mocs.csv and photometry via
 mv.load_moi_photometry(). Writes outputs/solutions/: solutions.csv,
-*_solution.webp and solutions.log. One CSV row per MVROC solution.
+solutions_figures/*_solution.webp and solutions.log. One CSV row per MVROC
+solution.
 """
 
 import os
@@ -32,6 +33,7 @@ import mvroc as mv
 # Solutions constants
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/solutions"
+FIG_DIR = f"{OUT_DIR}/solutions_figures"
 RESULTS_CSV = f"{OUT_DIR}/solutions.csv"
 LOG_FILE = f"{OUT_DIR}/solutions.log"
 UPSTREAM_CSV = mv.MOCS_CSV
@@ -394,7 +396,7 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
     axes.ravel()[-1].set_xlabel("Phase at the rotation period (2P)")
     fig.suptitle(f"Folding solutions of {provid} (H)", fontsize=12)
 
-    path = f"{OUT_DIR}/{mv.slug(provid)}_solution.webp"
+    path = f"{FIG_DIR}/{mv.slug(provid)}_solution.webp"
     mv.save_figure(fig, path)
     print(f"  solution: {path}")
     return path
@@ -546,7 +548,7 @@ def mvroc_solutions():
     -------
     outputs/solutions/solutions.csv
         One row per retained MVROC solution, with fold metrics and colors.
-    outputs/solutions/<provid>_solution.webp
+    outputs/solutions/solutions_figures/<provid>_solution.webp
         Vertical stack of folded panels.
     outputs/solutions/solutions.log
         Same text as the terminal.
@@ -566,7 +568,7 @@ def mvroc_solutions():
         target = target.replace("_", " ")
 
     # --> Create the output directory and set up logging.
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
     # --> Mirror all print() output to the log file and to the terminal.
     sys.stdout = mv.LogOutput(sys.__stdout__, log)

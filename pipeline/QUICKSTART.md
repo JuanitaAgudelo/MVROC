@@ -48,8 +48,8 @@ make get_gdrive_data
 ```
 
 That fills `inputs/` (obs + MPCORB) and early products
-(`outputs/mois`, `outputs/states`; `states` can also be rebuilt with
-`states.py`) from
+(`outputs/mois`, `outputs/states`; both can also be rebuilt with
+`states.py` and `mois.py`) from
 [mvroc-pipeline-data](https://drive.google.com/drive/folders/1gddbkDYiGWRI4pVhKPfR5AGp5dNpTrBW?usp=drive_link).
 The folder must be shared (*Anyone with the link / Viewer*). Existing local
 files are **skipped**.
@@ -67,7 +67,7 @@ Only when you want to **update** raw inputs from their public sources (not
 needed for a normal first setup):
 
 ```bash
-make get_public_data    # re-fetch inputs/obs_sbn… + inputs/mpcorb…
+make get_public_data    # re-fetch inputs/obs_sbn… + inputs/mpcorb…; kernels from Drive
 ```
 
 Delete the local files first if you need a forced refresh (`get_public_data`
@@ -75,13 +75,10 @@ also skips paths that are already present).
 
 ### SPICE kernels
 
-`states.py` needs three SPICE kernels that no `make` target downloads. Copy
-them from `code/kernels/` (gitignored under `inputs/` too):
-
-```bash
-mkdir -p inputs/kernels
-cp ../code/kernels/naif0012.tls ../code/kernels/gm_de440.tpc ../code/kernels/de440s.bsp inputs/kernels/
-```
+`states.py` needs three SPICE kernels under `inputs/kernels/` (gitignored).
+The optional refresh above places them there from Google Drive
+(`mvroc-pipeline-data/inputs/kernels/`). They convert observation times and
+give the Earth position used to compute geometry and absolute magnitude H.
 
 | File | Role |
 |---|---|
@@ -107,7 +104,7 @@ inputs
 | 1 | `crossmatches` | `crossmatches.py` | needs obs + MPCORB (+ MPC API) |
 | 2 | `orbits` | `orbits.py` | needs `crossmatches.csv` + MPCORB |
 | 3 | `states` | `states.py` | needs `orbits.csv`, obs and `inputs/kernels/` (~4 min for all) |
-| 4 | `mois` | (not yet) | parquet via `make get_gdrive_data` |
+| 4 | `mois` | `mois.py` | Nobs >= 100 on the original list; needs obs + `states.parquet` |
 | 5 | `periodograms` | `periodograms.py` | needs photometry (mois+states+crossmatches) |
 | 6 | `foldings` | `foldings.py` | needs `periodograms.csv` |
 | 7 | `mocs` | (not yet) | visual selection → `mocs.csv` |
@@ -115,8 +112,8 @@ inputs
 | 9 | shapefit | (future) | |
 | 10 | `taxonomies` | `taxonomies.py` | needs `solutions.csv` (colors g-r, r-i, i-z); last stage |
 
-Until their drivers exist, keep simulated / Drive-provided files under
-`outputs/mois` and `outputs/mocs`.
+Until the `mocs` driver exists, keep the simulated / Drive-provided file
+under `outputs/mocs`.
 
 ---
 
@@ -130,13 +127,17 @@ Build the early stages for the whole catalogue (in this order):
 python crossmatches.py all
 python orbits.py all
 python states.py all
+python mois.py all
 ```
 
-With a single provid these three print a per-object summary (MPC
-designation and Rubin aliases, orbital elements, geometry ranges and mean H).
+With a single provid, `crossmatches.py`, `orbits.py`, `states.py` and
+`mois.py` print a per-object summary (MPC designation and Rubin aliases,
+orbital elements, geometry ranges and mean H, or the MOI decision).
 `crossmatches.csv` and `orbits.csv` are appended like the other CSVs;
 `states.parquet` is rewritten on every run and only objects whose orbit
 changed are recomputed (`flag_updated`, `orbit_hash`).
+`mois.py all` rewrites `mois.parquet`; a single provid only prints the
+MOI decision.
 
 Smoke-test one asteroid end-to-end (after data + upstream CSVs are in place):
 
@@ -165,13 +166,13 @@ Typical products after the smoke-test:
 
 ```text
 outputs/periodograms/periodograms.csv
-outputs/periodograms/1981_US22_periodogram.webp
+outputs/periodograms/periodograms_figures/1981_US22_periodogram.webp
 outputs/foldings/foldings.csv
-outputs/foldings/1981_US22_folding.webp
+outputs/foldings/foldings_figures/1981_US22_folding.webp
 outputs/solutions/solutions.csv
-outputs/solutions/1981_US22_solution.webp
+outputs/solutions/solutions_figures/1981_US22_solution.webp
 outputs/taxonomies/taxonomies.csv
-outputs/taxonomies/1972_TC2_taxonomy.webp
+outputs/taxonomies/taxonomies_figures/1972_TC2_taxonomy.webp
 ```
 
 `solutions.py` reads retained periods from `outputs/mocs/mocs.csv` (not from
@@ -188,10 +189,10 @@ simulated rows: `python -m dev.simulate_solutions`.
 - [ ] `cd pipeline`
 - [ ] `make install`
 - [ ] `make get_gdrive_data`
-- [ ] Kernels copied to `inputs/kernels/`
+- [ ] `make get_public_data` (SPICE kernels into `inputs/kernels/`)
 - [ ] `python crossmatches.py all`, `python orbits.py all`,
-      `python states.py all`
-- [ ] Upstream files present (`mois`, and for solutions: `mocs`)
+      `python states.py all`, `python mois.py all`
+- [ ] Upstream files present (for solutions: `mocs`)
 - [ ] `python periodograms.py "1981 US22"`
 - [ ] `python foldings.py "1981 US22"`
 - [ ] `python solutions.py "1981 US22"`

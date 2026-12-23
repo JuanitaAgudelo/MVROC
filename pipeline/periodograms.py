@@ -9,8 +9,9 @@ Usage (always from the pipeline/ directory):
 
 Upstream stages: crossmatches, orbits, states, mois. Reads photometry via
 mv.load_moi_photometry() from those outputs. Writes figures and the results
-CSV to outputs/periodograms/. Outputs: periodograms.csv, *_periodogram.webp
-and periodograms.log (same text as the terminal). Rows in periodograms.csv
+CSV to outputs/periodograms/. Outputs: periodograms.csv,
+periodograms_figures/*_periodogram.webp and periodograms.log (same text as
+the terminal). Rows in periodograms.csv
 are always appended - delete the CSV yourself if you do not want duplicates.
 """
 
@@ -34,6 +35,7 @@ PERIODS_H = (0.5 / 60, 24)  # photometric period search window (hours)
 ALIAS_P_MIN_H = 2.0  # minimum period for campaign aliases
 N_FREQ = 100_000  # number of frequencies for periodogram
 OUT_DIR = "outputs/periodograms"
+FIG_DIR = f"{OUT_DIR}/periodograms_figures"
 RESULTS_CSV = f"{OUT_DIR}/periodograms.csv"
 LOG_FILE = f"{OUT_DIR}/periodograms.log"
 RESULTS_COLUMNS = [
@@ -390,7 +392,7 @@ def mvroc_periodogram_plot(
     ax.grid(True, which="both", alpha=0.3)
     fig.tight_layout()
 
-    path = f"{OUT_DIR}/{mv.slug(provid)}_periodogram.webp"
+    path = f"{FIG_DIR}/{mv.slug(provid)}_periodogram.webp"
     mv.save_figure(fig, path)
     print(f"  democratic periodogram: {path}")
     return path
@@ -631,7 +633,7 @@ def mvroc_periodograms():
     outputs/periodograms/periodograms.csv
         One appended row per successful asteroid (created with header if
         missing). Asteroids already listed are skipped.
-    outputs/periodograms/<provid>_periodogram.webp
+    outputs/periodograms/periodograms_figures/<provid>_periodogram.webp
         Democratic periodogram figure for each new asteroid.
     outputs/periodograms/periodograms.log
         Same text that is printed on screen (append mode).
@@ -654,7 +656,7 @@ def mvroc_periodograms():
         target = target.replace("_", " ")
 
     # --> Create the output directory and set up logging.
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
 
     # --> Mirror all print() output to the log file and to the terminal.
     log = open(LOG_FILE, "a", encoding="utf-8")

@@ -14,7 +14,7 @@ Usage (always from the pipeline/ directory):
 Upstream: periodograms (and through it crossmatches, orbits, states, mois).
 Reads photometry via mv.load_moi_photometry() and voted periods from
 outputs/periodograms/periodograms.csv. Writes outputs/foldings/:
-foldings.csv, *_folding.webp and foldings.log. One CSV row per plotted
+foldings.csv, foldings_figures/*_folding.webp and foldings.log. One CSV row per plotted
 two-peak solution, with color columns at the end.
 """
 
@@ -34,6 +34,7 @@ import mvroc as mv
 # Folding constants
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/foldings"
+FIG_DIR = f"{OUT_DIR}/foldings_figures"
 RESULTS_CSV = f"{OUT_DIR}/foldings.csv"
 LOG_FILE = f"{OUT_DIR}/foldings.log"
 UPSTREAM_CSV = "outputs/periodograms/periodograms.csv"
@@ -858,7 +859,7 @@ def mvroc_folding_plot(
             ax.set_xlabel("Phase at the rotation period (2P)")
     fig.suptitle(f"Multiband 2-peak comparison of {provid} (H)", fontsize=12)
 
-    path = f"{OUT_DIR}/{mv.slug(provid)}_folding.webp"
+    path = f"{FIG_DIR}/{mv.slug(provid)}_folding.webp"
     mv.save_figure(fig, path)
     print(f"  folding: {path}")
     return path
@@ -1146,7 +1147,7 @@ def mvroc_foldings():
     -------
     outputs/foldings/foldings.csv
         One row per plotted two-peak solution, with color columns.
-    outputs/foldings/<provid>_folding.webp
+    outputs/foldings/foldings_figures/<provid>_folding.webp
         Folded comparison figure (selected panel plus other two-peak votes).
     outputs/foldings/foldings.log
         Same text as the terminal.
@@ -1166,7 +1167,7 @@ def mvroc_foldings():
         target = target.replace("_", " ")
 
     # --> Create the output directory and set up logging.
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(FIG_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
     # --> Mirror all print() output to the log file and to the terminal.
     sys.stdout = mv.LogOutput(sys.__stdout__, log)

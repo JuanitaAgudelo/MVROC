@@ -1,13 +1,34 @@
-.PHONY: help install get_gdrive_data get_public_data
+.PHONY: help install get_gdrive_data get_public_data cleanall cleanstep
 
 # cwd for these targets is pipeline/ (same as the stage drivers).
+
+# Empty stage folders left by cleanall (PATTERN layout).
+STAGE_DIRS = \
+	outputs/crossmatches \
+	outputs/orbits \
+	outputs/states \
+	outputs/mois \
+	outputs/periodograms \
+	outputs/periodograms/periodograms_figures \
+	outputs/foldings \
+	outputs/foldings/foldings_figures \
+	outputs/mocs \
+	outputs/solutions \
+	outputs/solutions/solutions_figures \
+	outputs/taxonomies \
+	outputs/taxonomies/taxonomies_figures
+
+# Stage names accepted by cleanstep (outputs/<STEP>).
+STAGES = crossmatches orbits states mois periodograms foldings mocs solutions taxonomies
 
 help:
 	@echo "MVROC pipeline"
 	@echo ""
 	@echo "  make install          - Install Python deps from .bin/requirements.txt"
 	@echo "  make get_gdrive_data  - Download pipeline data from Google Drive"
-	@echo "  make get_public_data  - Optional: refresh obs + MPCORB from public URLs"
+	@echo "  make get_public_data  - Refresh obs + MPCORB; fetch SPICE kernels from Drive"
+	@echo "  make cleanall         - Remove stage outputs; keep code and inputs"
+	@echo "  make cleanstep STEP=periodograms  - Remove outputs of one stage"
 	@echo ""
 
 install:
@@ -18,3 +39,21 @@ get_public_data:
 
 get_gdrive_data:
 	python3 .bin/get_gdrive_data.py
+
+# Restore the tree to the start of processing: drivers + inputs, no stage products.
+# Does not touch inputs/ (obs, MPCORB, kernels) or the local gdrive-repo link.
+cleanall:
+	rm -rf outputs
+	mkdir -p $(STAGE_DIRS)
+	rm -f .DS_Store
+	find . -type d -name '__pycache__' -prune -exec rm -rf {} +
+	@echo "pipeline cleaned: outputs/ emptied; inputs/ and drivers kept"
+
+# Remove every product of one stage and leave outputs/<STEP>/ empty.
+# Example: make cleanstep STEP=periodograms
+cleanstep:
+	@test -n "$(STEP)" || { echo "Usage: make cleanstep STEP=<stage>"; echo "Stages: $(STAGES)"; exit 2; }
+	@case " $(STAGES) " in *" $(STEP) "*) ;; *) echo "Unknown STEP=$(STEP)"; echo "Stages: $(STAGES)"; exit 2 ;; esac
+	rm -rf outputs/$(STEP)
+	mkdir -p outputs/$(STEP)
+	@echo "cleaned outputs/$(STEP)"
