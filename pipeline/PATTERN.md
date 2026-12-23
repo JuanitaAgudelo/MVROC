@@ -164,7 +164,7 @@ file named `photometry.*`.
 | 1 | `crossmatches` | `inputs/obs_sbn_X05_full.parquet`, `inputs/mpcorb_extended.dat.gz`, MPC Identifier API | `outputs/crossmatches/crossmatches.csv`, `mpc_query_identifier.json`, `crossmatches.log` |
 | 2 | `orbits` | `outputs/crossmatches/crossmatches.csv`, `inputs/mpcorb_extended.dat.gz` | `outputs/orbits/orbits.csv`, `orbits.log` |
 | 3 | `states` | `outputs/orbits/orbits.csv`, `inputs/obs_sbn_X05_full.parquet`, `inputs/kernels/naif0012.tls`, `inputs/kernels/gm_de440.tpc`, `inputs/kernels/de440s.bsp` | `outputs/states/states.parquet`, `states.log` |
-| 4 | `mois` | `inputs/obs_sbn_X05_full.parquet`, `outputs/states/states.parquet` | `outputs/mois/mois.parquet`, `mois.log` |
+| 4 | `mois` | `inputs/obs_sbn_X05_full.parquet`, `outputs/states/states.parquet`, `outputs/crossmatches/crossmatches.csv` | `outputs/mois/mois.parquet`, `mois.log` |
 | 5 | `periodograms` | photometry = mois + states + crossmatches | `outputs/periodograms/periodograms.csv`, `periodograms_figures/*_periodogram.webp`, `periodograms.log` |
 | 6 | `foldings` | `outputs/periodograms/periodograms.csv` + photometry | `outputs/foldings/foldings.csv`, `foldings_figures/*_folding.webp`, `foldings.log` |
 | 7 | `mocs` | `outputs/foldings/foldings_figures/.gallapp_multi`, `outputs/foldings/foldings.csv`, `outputs/periodograms/periodograms.csv` | `outputs/mocs/mocs.csv`, `mocs.log` |
@@ -225,16 +225,19 @@ objects not in MPCORB) and writes:
   every run, see section 9)
 - `outputs/states/states.log`
 
-**`mois.py`** reads `inputs/obs_sbn_X05_full.parquet` and
-`outputs/states/states.parquet` and writes:
+**`mois.py`** reads `inputs/obs_sbn_X05_full.parquet`,
+`outputs/states/states.parquet` and
+`outputs/crossmatches/crossmatches.csv` and writes:
 
 - `outputs/mois/mois.parquet` (original observations of the selected
   objects; rewritten on every `all` run, see section 9)
 - `outputs/mois/mois.log`
 
-For now an object is a MOI when it has Nobs >= 100 in the original list
-and is present in `states.parquet`. A single provid only prints that
-decision and does not rewrite the parquet.
+An object is a MOI when it has Nobs >= 100 in the original list, is
+present in `states.parquet`, and is not a comet. A comet is an object
+with `match_kind = comet`, MPC object type Comet, or a cometary
+designation such as `C/2025 M2`, `P/2025 OZ695` or `(150P)`. A single
+provid only prints that decision and does not rewrite the parquet.
 
 **`periodograms.py`** reads photometry via `mv.load_moi_photometry()` and writes:
 
@@ -503,6 +506,8 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
 `periodograms.py` and `foldings.py` also accept `all quiet`. The terminal
 then prints only the asteroid banner and the elapsed line
 (`elapsed`, progress, ok, fail). The log keeps the full text.
+`periodograms.py` also accepts `all nproc=4`, alone or with `quiet`.
+Workers compute the periodograms; the parent appends `periodograms.csv`.
 
 ```python
 # --> Check command-line arguments.
@@ -567,9 +572,10 @@ each object (`provid_mpc`, `permid`, epoch and MPCORB elements) is hashed
 renamed.
 
 `mois.py all` rewrites `mois.parquet` with the original observations of
-every object that meets the quality cuts (for now Nobs >= 100 and present
-in `states.parquet`). The file is written to `mois.parquet.tmp` and then
-renamed. A single provid only prints the decision.
+every object that meets the quality cuts (Nobs >= 100, present in
+`states.parquet`, and not a comet). The file is written to
+`mois.parquet.tmp` and then renamed. A single provid only prints the
+decision.
 
 **Schema guard.** Never append to (or merge with) a file written with other
 columns: CSV stages call `mv.check_results_header(RESULTS_CSV,
@@ -879,8 +885,8 @@ Also written: `outputs/states/states.log` — mirrored stdout.
 
 MOI-filtered observation subset written by `mois.py`. Same column layout as
 `obs_sbn_X05_full.parquet` (~90 ADPACS columns). For now an object is kept
-when it has Nobs >= 100 in the original list and is present in
-`states.parquet`. Key columns for later stages:
+when it has Nobs >= 100 in the original list, is present in
+`states.parquet`, and is not a comet. Key columns for later stages:
 
 | Column | Meaning |
 |--------|---------|

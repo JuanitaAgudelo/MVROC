@@ -7,19 +7,25 @@ Usage (always from the pipeline/ directory):
     python periodograms.py 1981_US22
     python periodograms.py all
     python periodograms.py all quiet
+    python periodograms.py all nproc=4
+    python periodograms.py all quiet nproc=4
 
 Upstream stages: crossmatches, orbits, states, mois. Reads photometry via
 mv.load_moi_photometry() from those outputs. Writes figures and the results
 CSV to outputs/periodograms/. Outputs: periodograms.csv,
 periodograms_figures/*_periodogram.webp and periodograms.log. With
 `all quiet` the terminal shows only the asteroid name and the elapsed
-line; the log keeps the full text. Rows in periodograms.csv
-are always appended - delete the CSV yourself if you do not want duplicates.
+line; the log keeps the full text. `nproc=4` runs four asteroids at a
+time; the parent process is the only one that appends periodograms.csv.
+Rows in periodograms.csv are always appended - delete the CSV yourself
+if you do not want duplicates.
 """
 
+import io
 import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -37,6 +43,7 @@ PERIODS_H = (0.5 / 60, 24)  # photometric period search window (hours)
 ALIAS_P_MIN_H = 2.0  # minimum period for campaign aliases
 N_FREQ = 100_000  # number of frequencies for periodogram
 QUIET = False  # all quiet: terminal shows only name and elapsed
+WORKER_DF = None  # photometry loaded once in each worker process
 OUT_DIR = "outputs/periodograms"
 FIG_DIR = f"{OUT_DIR}/periodograms_figures"
 RESULTS_CSV = f"{OUT_DIR}/periodograms.csv"
@@ -403,7 +410,9 @@ def mvroc_periodogram_plot(
 # ---------------------------------------------------------------------------
 # Democratic periodogram for one asteroid
 # ---------------------------------------------------------------------------
-def mvroc_periodogram_asteroid(df, provid, Nb=NB, exclude=EXCLUDE_LX, qplot=True):
+def mvroc_periodogram_asteroid(
+    df, provid, Nb=NB, exclude=EXCLUDE_LX, qplot=True, write_csv=True
+):
     """Democratic period search for one asteroid; append a CSV result row.
 
     Takes the Nb best-sampled bands (excluding Lu/Ly by default). Each band
@@ -424,11 +433,15 @@ def mvroc_periodogram_asteroid(df, provid, Nb=NB, exclude=EXCLUDE_LX, qplot=True
         Bands to ignore (default Lu, Ly).
     qplot : bool, optional
         If True (default), write the democratic periodogram figure.
+    write_csv : bool, optional
+        If True (default), append the result row to periodograms.csv.
+        Workers pass False so only the parent process writes the CSV.
 
     Returns
     -------
     dict or None
-        Result row written to periodograms.csv, or None on failure.
+        Result row, or None on failure. The row is written to
+        periodograms.csv when write_csv is True.
 
     Examples
     --------
@@ -594,9 +607,118 @@ def mvroc_periodogram_asteroid(df, provid, Nb=NB, exclude=EXCLUDE_LX, qplot=True
         "bands_dem": "+".join(str(b) for b in usable.index),
         "periods_dem_h": periods_h,
     }
-    pd.DataFrame([row]).to_csv(RESULTS_CSV, mode="a", header=False, index=False)
-    
+    if write_csv:
+        pd.DataFrame([row]).to_csv(RESULTS_CSV, mode="a", header=False, index=False)
+
     return row
+
+def read_periodogram_cli(args):
+    """Target, quiet flag and process count from the command line.
+
+    Parameters
+    ----------
+    args : list of str
+        Arguments after the script name.
+
+    Returns
+    -------
+    target : str
+        Provid, or "all".
+    quiet : bool
+        True for a catalogue run that prints only the banner and elapsed line.
+    nproc : int
+        Worker processes. 1 keeps the sequential loop.
+
+    Examples
+    --------
+    >>> read_periodogram_cli(["all", "nproc=4"])
+    ('all', False, 4)
+    >>> read_periodogram_cli(["all", "quiet", "nproc=4"])
+    ('all', True, 4)
+    >>> read_periodogram_cli(["1981_US22"])
+    ('1981_US22', False, 1)
+    """
+    quiet = False
+    nproc = 1
+    rest = []
+    for arg in args:
+        low = arg.lower()
+        if low == "quiet":
+            quiet = True
+        elif low == "all quiet":
+            rest.append("all")
+            quiet = True
+        elif low.startswith("nproc="):
+            try:
+                nproc = int(arg.split("=", 1)[1])
+            except ValueError:
+                nproc = 0
+        else:
+            rest.append(arg)
+    if len(rest) != 1 or nproc < 1:
+        return None
+    target = rest[0]
+    if (quiet or nproc != 1) and target.lower() != "all":
+        return None
+    return target, quiet, nproc
+
+def start_periodogram_worker(quiet):
+    """Load the MOI photometry once in a worker process.
+
+    Parameters
+    ----------
+    quiet : bool
+        Same quiet flag as the parent. Worker text is captured either way.
+
+    Returns
+    -------
+    None
+    """
+    global QUIET, WORKER_DF
+    QUIET = quiet
+    import matplotlib
+
+    matplotlib.use("Agg", force=True)
+    plt.switch_backend("Agg")
+    # --> Each worker loads its own copy; spawn does not share the parent table.
+    silent = io.StringIO()
+    parent_stdout = sys.stdout
+    sys.stdout = silent
+    try:
+        WORKER_DF = mv.load_moi_photometry()
+    finally:
+        sys.stdout = parent_stdout
+
+def run_periodogram_worker(provid):
+    """Democratic periodogram of one asteroid inside a worker.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+
+    Returns
+    -------
+    provid : str
+        Same asteroid name.
+    row : dict or None
+        Result row, or None on failure.
+    text : str
+        Printed detail of this asteroid, for the parent log.
+    """
+    buf = io.StringIO()
+    parent_stdout = sys.stdout
+    sys.stdout = buf
+    try:
+        row = mvroc_periodogram_asteroid(
+            WORKER_DF, provid, Nb=NB, write_csv=False
+        )
+    except Exception as exc:
+        row = None
+        print(f"  error: {provid}: {exc}")
+    finally:
+        sys.stdout = parent_stdout
+    return provid, row, buf.getvalue()
 
 # ---------------------------------------------------------------------------
 # Periodogram driver
@@ -616,6 +738,8 @@ def mvroc_periodograms():
       periodograms.csv).
     * all quiet - same catalogue run; the terminal prints only the
       asteroid name and the elapsed line. The log keeps the full text.
+    * all nproc=4 - same catalogue run, four asteroids at a time.
+      quiet and nproc can be combined.
 
     Examples
     --------
@@ -623,6 +747,8 @@ def mvroc_periodograms():
     python periodograms.py 1981_US22
     python periodograms.py all quiet
     python periodograms.py all
+    python periodograms.py all nproc=4
+    python periodograms.py all quiet nproc=4
 
     Inputs
     ------
@@ -652,22 +778,15 @@ def mvroc_periodograms():
     """
 
     # --> Check command-line arguments.
-    args = [arg.strip() for arg in sys.argv[1:]]
-    quiet = False
-    if len(args) == 2 and args[0].lower() == "all" and args[1].lower() == "quiet":
-        target = "all"
-        quiet = True
-    elif len(args) == 1 and args[0].lower() == "all quiet":
-        target = "all"
-        quiet = True
-    elif len(args) == 1:
-        target = args[0]
-    else:
+    parsed = read_periodogram_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
         print(
             'Usage: python periodograms.py "<provid>" | '
-            "python periodograms.py all | python periodograms.py all quiet"
+            "python periodograms.py all | python periodograms.py all quiet | "
+            "python periodograms.py all nproc=4"
         )
         raise SystemExit(2)
+    target, quiet, nproc = parsed
 
     # --> Get the target provid
     if target.lower() != "all":
@@ -703,10 +822,63 @@ def mvroc_periodograms():
             raise SystemExit(f"Provid not found in MOI photometry: {target}")
 
     print(f"{len(selected)} asteroids to process (Nb = {NB})")
+    print(f"Processes: {nproc}")
     t0 = time.perf_counter()
     succeeded = []
     failed = []
     skipped = []
+
+    # --> Several processes: workers compute, the parent writes the CSV.
+    if nproc > 1 and target.lower() == "all":
+        done = mv.provids_in_outputs(RESULTS_CSV)
+        todo = []
+        for provid in selected["provid"]:
+            if provid in done:
+                if quiet:
+                    log.write(f"{provid}: already in periodograms.csv, skip\n")
+                else:
+                    print(f"{provid}: already in periodograms.csv, skip")
+                skipped.append(provid)
+            else:
+                todo.append(provid)
+        if quiet and skipped:
+            log.flush()
+        n_done = len(skipped)
+        with ProcessPoolExecutor(
+            max_workers=nproc,
+            initializer=start_periodogram_worker,
+            initargs=(quiet,),
+        ) as pool:
+            futures = [pool.submit(run_periodogram_worker, provid) for provid in todo]
+            for future in as_completed(futures):
+                provid, row, text = future.result()
+                n_done += 1
+                if quiet:
+                    print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+                    log.write(text)
+                    log.flush()
+                else:
+                    print(text, end="")
+                if row is not None:
+                    pd.DataFrame([row]).to_csv(
+                        RESULTS_CSV, mode="a", header=False, index=False
+                    )
+                    succeeded.append(provid)
+                else:
+                    failed.append(provid)
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"  elapsed: {elapsed / 60.0:.1f} m ({n_done}/{len(selected)}), "
+                    f"ok={len(succeeded)}, fail={len(failed)}"
+                )
+        print()
+        print(f"Succeeded: {len(succeeded)}")
+        print(f"Skipped: {len(skipped)}")
+        print(f"Failed: {len(failed)}")
+        if failed:
+            print(failed[:20])
+        print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
+        return
 
     for i, provid in enumerate(selected["provid"], start=1):
         if quiet:

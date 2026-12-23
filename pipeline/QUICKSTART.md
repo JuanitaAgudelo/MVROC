@@ -99,18 +99,27 @@ inputs
   → shapefit
 ```
 
-| Order | Stage | Driver today | Notes |
-|------:|-------|--------------|-------|
-| 1 | `crossmatches` | `crossmatches.py` | needs obs + MPCORB (+ MPC API) |
-| 2 | `orbits` | `orbits.py` | needs `crossmatches.csv` + MPCORB |
-| 3 | `states` | `states.py` | needs `orbits.csv`, obs and `inputs/kernels/` (~4 min for all) |
-| 4 | `mois` | `mois.py` | Nobs >= 100 on the original list; needs obs + `states.parquet` |
-| 5 | `periodograms` | `periodograms.py` | needs photometry (mois+states+crossmatches) |
-| 6 | `foldings` | `foldings.py` | needs `periodograms.csv` |
-| 7 | `mocs` | `mocs_OI.py` | human select-1..5 in `foldings_figures/.gallapp_multi` → `mocs.csv`. j or g alone stay out; j or g plus a selected panel still enter |
-| 8 | `solutions` | `solutions.py` | needs `mocs.csv` |
-| 9 | `taxonomies` | `taxonomies.py` | needs `solutions.csv` (colors g-r, r-i, i-z) |
-| 10 | shapefit | (future) | last stage |
+| Order | Stage | Driver today | Number objects | CPU time | Notes |
+|------:|-------|--------------|---------------:|----------|-------|
+| 1 | `crossmatches` | `crossmatches.py` | 300,992 | 10.9 min (2 ms/object) | needs obs + MPCORB (+ MPC API) |
+| 2 | `orbits` | `orbits.py` | 300,992 | 0.3 min (0.06 ms/object) | needs `crossmatches.csv` + MPCORB |
+| 3 | `states` | `states.py` | 300,992 | 1.5 min (0.3 ms/object) | needs `orbits.csv`, obs and `inputs/kernels/` |
+| 4 | `mois` | `mois.py` | 9,476 | 1.0 min (6 ms/object) | Nobs >= 100, in `states.parquet`, and not a comet; needs obs, states and `crossmatches.csv` |
+| 5 | `periodograms` | `periodograms.py` | 8,000 | ~72 h (33,000 ms/object) | needs photometry (mois+states+crossmatches) |
+| 6 | `foldings` | `foldings.py` | 7,737 | 59.3 min (460 ms/object) | needs `periodograms.csv` |
+| 7 | `mocs` | `mocs_OI.py` | 816 | < 0.1 min (< 10 ms/object) | human select-1..5 in `foldings_figures/.gallapp_multi` → `mocs.csv`. j or g alone stay out; j or g plus a selected panel still enter |
+| 8 | `solutions` | `solutions.py` | 739 | 4.5 min (365 ms/object) | needs `mocs.csv` |
+| 9 | `taxonomies` | `taxonomies.py` | 739 | 1.6 min (130 ms/object) | needs `solutions.csv` (colors g-r, r-i, i-z) |
+| 10 | shapefit | (future) | — | — | last stage |
+
+Number of objects and CPU time are for the data available in November 2026.
+The times come from the stage logs in `outputs/`. Periodograms come from
+`code/figures/figures_mvroc_moi/processing.log`: the 18 November 2026 run used
+2 workers, and 33,000 ms/object is the CPU time of one asteroid. The pipeline
+driver runs one asteroid at a time, so the stage estimate is that CPU time
+times 8,000 objects. The logs print the stage time to 0.1 min; `mocs` finished
+below that resolution. The per-object value is the stage time divided by the
+number of objects in the table.
 
 `mocs_OI.py` reads the gallapp classification and writes `outputs/mocs/mocs.csv`. An object marked only `j` or only `g` is not a MOC. An object that also has a selected panel enters even when `j` or `g` is present.
 
@@ -160,11 +169,16 @@ elapsed line. The log still keeps the full text:
 
 ```bash
 python periodograms.py all quiet
+python periodograms.py all nproc=4
+python periodograms.py all quiet nproc=4
 python foldings.py all quiet
 python mocs_OI.py all
 python solutions.py all
 python taxonomies.py all
 ```
+
+`nproc=4` runs four asteroids at a time. Each worker loads its own copy of
+the MOI photometry. The parent process writes `periodograms.csv`.
 
 Each run **appends** to `outputs/<stage>/<stage>.csv` and writes a log plus
 optional WebP figures. Re-running the same provid **skips** if that provid is
