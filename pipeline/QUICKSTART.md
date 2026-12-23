@@ -95,8 +95,8 @@ The pipeline is sequential. Each driver reads earlier outputs only.
 ```text
 inputs
   → crossmatches → orbits → states → mois
-  → periodograms → foldings → mocs → solutions → shapefit
-  → taxonomies
+  → periodograms → foldings → mocs → solutions → taxonomies
+  → shapefit
 ```
 
 | Order | Stage | Driver today | Notes |
@@ -107,13 +107,12 @@ inputs
 | 4 | `mois` | `mois.py` | Nobs >= 100 on the original list; needs obs + `states.parquet` |
 | 5 | `periodograms` | `periodograms.py` | needs photometry (mois+states+crossmatches) |
 | 6 | `foldings` | `foldings.py` | needs `periodograms.csv` |
-| 7 | `mocs` | (not yet) | visual selection → `mocs.csv` |
+| 7 | `mocs` | `mocs_OI.py` | human select-1..5 in `foldings_figures/.gallapp_multi` → `mocs.csv`. j or g alone stay out; j or g plus a selected panel still enter |
 | 8 | `solutions` | `solutions.py` | needs `mocs.csv` |
-| 9 | shapefit | (future) | |
-| 10 | `taxonomies` | `taxonomies.py` | needs `solutions.csv` (colors g-r, r-i, i-z); last stage |
+| 9 | `taxonomies` | `taxonomies.py` | needs `solutions.csv` (colors g-r, r-i, i-z) |
+| 10 | shapefit | (future) | last stage |
 
-Until the `mocs` driver exists, keep the simulated / Drive-provided file
-under `outputs/mocs`.
+`mocs_OI.py` reads the gallapp classification and writes `outputs/mocs/mocs.csv`. An object marked only `j` or only `g` is not a MOC. An object that also has a selected panel enters even when `j` or `g` is present.
 
 ---
 
@@ -154,6 +153,15 @@ in the stage upstream CSV:
 ```bash
 python periodograms.py all
 python foldings.py all
+```
+
+For a long catalogue run, `all quiet` prints only the asteroid name and the
+elapsed line. The log still keeps the full text:
+
+```bash
+python periodograms.py all quiet
+python foldings.py all quiet
+python mocs_OI.py all
 python solutions.py all
 python taxonomies.py all
 ```
@@ -178,7 +186,7 @@ outputs/taxonomies/taxonomies_figures/1972_TC2_taxonomy.webp
 `solutions.py` reads retained periods from `outputs/mocs/mocs.csv` (not from
 foldings directly).
 
-`taxonomies.py` (last stage) reads the colors of `outputs/solutions/solutions.csv`.
+`taxonomies.py` reads the colors of `outputs/solutions/solutions.csv` and runs before shapefit.
 Until `solutions.py` has run over the whole catalogue, complete that file with
 simulated rows: `python -m dev.simulate_solutions`.
 

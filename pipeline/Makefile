@@ -40,20 +40,34 @@ get_public_data:
 get_gdrive_data:
 	python3 .bin/get_gdrive_data.py
 
+# Permanent gallapp class list for folding classification.
+GALLAPP_CLASSES = outputs/foldings/.gallapp_classes
+GALLAPP_CLASSES_BACKUP = ../pipeline.backup/outputs/periodograms/figures/.gallapp_classes
+
 # Restore the tree to the start of processing: drivers + inputs, no stage products.
 # Does not touch inputs/ (obs, MPCORB, kernels) or the local gdrive-repo link.
+# Keeps outputs/foldings/.gallapp_classes.
 cleanall:
+	@if [ -f $(GALLAPP_CLASSES) ]; then cp $(GALLAPP_CLASSES) .gallapp_classes.keep; fi
 	rm -rf outputs
 	mkdir -p $(STAGE_DIRS)
+	@if [ -f .gallapp_classes.keep ]; then mv .gallapp_classes.keep $(GALLAPP_CLASSES); \
+	elif [ -f $(GALLAPP_CLASSES_BACKUP) ]; then cp $(GALLAPP_CLASSES_BACKUP) $(GALLAPP_CLASSES); fi
 	rm -f .DS_Store
 	find . -type d -name '__pycache__' -prune -exec rm -rf {} +
 	@echo "pipeline cleaned: outputs/ emptied; inputs/ and drivers kept"
 
 # Remove every product of one stage and leave outputs/<STEP>/ empty.
 # Example: make cleanstep STEP=periodograms
+# foldings keeps outputs/foldings/.gallapp_classes.
 cleanstep:
 	@test -n "$(STEP)" || { echo "Usage: make cleanstep STEP=<stage>"; echo "Stages: $(STAGES)"; exit 2; }
 	@case " $(STAGES) " in *" $(STEP) "*) ;; *) echo "Unknown STEP=$(STEP)"; echo "Stages: $(STAGES)"; exit 2 ;; esac
+	@if [ "$(STEP)" = foldings ] && [ -f $(GALLAPP_CLASSES) ]; then cp $(GALLAPP_CLASSES) .gallapp_classes.keep; fi
 	rm -rf outputs/$(STEP)
 	mkdir -p outputs/$(STEP)
+	@if [ "$(STEP)" = foldings ]; then \
+		if [ -f .gallapp_classes.keep ]; then mv .gallapp_classes.keep $(GALLAPP_CLASSES); \
+		elif [ -f $(GALLAPP_CLASSES_BACKUP) ]; then cp $(GALLAPP_CLASSES_BACKUP) $(GALLAPP_CLASSES); fi; \
+	fi
 	@echo "cleaned outputs/$(STEP)"

@@ -6,12 +6,14 @@ Usage (always from the pipeline/ directory):
     python periodograms.py "1981 US22"
     python periodograms.py 1981_US22
     python periodograms.py all
+    python periodograms.py all quiet
 
 Upstream stages: crossmatches, orbits, states, mois. Reads photometry via
 mv.load_moi_photometry() from those outputs. Writes figures and the results
 CSV to outputs/periodograms/. Outputs: periodograms.csv,
-periodograms_figures/*_periodogram.webp and periodograms.log (same text as
-the terminal). Rows in periodograms.csv
+periodograms_figures/*_periodogram.webp and periodograms.log. With
+`all quiet` the terminal shows only the asteroid name and the elapsed
+line; the log keeps the full text. Rows in periodograms.csv
 are always appended - delete the CSV yourself if you do not want duplicates.
 """
 
@@ -34,6 +36,7 @@ EXCLUDE_LX = ("Lu", "Ly")
 PERIODS_H = (0.5 / 60, 24)  # photometric period search window (hours)
 ALIAS_P_MIN_H = 2.0  # minimum period for campaign aliases
 N_FREQ = 100_000  # number of frequencies for periodogram
+QUIET = False  # all quiet: terminal shows only name and elapsed
 OUT_DIR = "outputs/periodograms"
 FIG_DIR = f"{OUT_DIR}/periodograms_figures"
 RESULTS_CSV = f"{OUT_DIR}/periodograms.csv"
@@ -434,7 +437,8 @@ def mvroc_periodogram_asteroid(df, provid, Nb=NB, exclude=EXCLUDE_LX, qplot=True
     >>> row["p_rot_dem_h"]
     2.94...
     """
-    print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+    if not QUIET:
+        print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
 
     # --> Prepare the asteroid data.
     df_obj = mv.prepare_asteroid(df, provid)
@@ -604,17 +608,20 @@ def mvroc_periodograms():
 
     Command-line
     ------------
-    Exactly one positional argument:
+    One target, and optionally quiet with all:
 
     * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
       (underscores are turned into spaces).
     * all - process every MOI asteroid (skipping those already in
       periodograms.csv).
+    * all quiet - same catalogue run; the terminal prints only the
+      asteroid name and the elapsed line. The log keeps the full text.
 
     Examples
     --------
     python periodograms.py "1981 US22"
     python periodograms.py 1981_US22
+    python periodograms.py all quiet
     python periodograms.py all
 
     Inputs
@@ -636,7 +643,7 @@ def mvroc_periodograms():
     outputs/periodograms/periodograms_figures/<provid>_periodogram.webp
         Democratic periodogram figure for each new asteroid.
     outputs/periodograms/periodograms.log
-        Same text that is printed on screen (append mode).
+        Full run text (append mode). With all quiet the terminal is shorter.
 
     Returns
     -------
@@ -645,22 +652,38 @@ def mvroc_periodograms():
     """
 
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python periodograms.py "<provid>" | python periodograms.py all')
+    args = [arg.strip() for arg in sys.argv[1:]]
+    quiet = False
+    if len(args) == 2 and args[0].lower() == "all" and args[1].lower() == "quiet":
+        target = "all"
+        quiet = True
+    elif len(args) == 1 and args[0].lower() == "all quiet":
+        target = "all"
+        quiet = True
+    elif len(args) == 1:
+        target = args[0]
+    else:
+        print(
+            'Usage: python periodograms.py "<provid>" | '
+            "python periodograms.py all | python periodograms.py all quiet"
+        )
         raise SystemExit(2)
 
     # --> Get the target provid
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         # Allow 1981_US22 as a convenient shell form of "1981 US22".
         target = target.replace("_", " ")
 
+    global QUIET
+    QUIET = quiet
+
     # --> Create the output directory and set up logging.
     os.makedirs(FIG_DIR, exist_ok=True)
 
-    # --> Mirror all print() output to the log file and to the terminal.
+    # --> Mirror print() output to the log file and to the terminal.
     log = open(LOG_FILE, "a", encoding="utf-8")
-    sys.stdout = mv.LogOutput(sys.__stdout__, log)
+    screen_and_log = mv.LogOutput(sys.__stdout__, log)
+    sys.stdout = screen_and_log
 
     # --> Initialize the results CSV if it doesn't exist.
     if not os.path.isfile(RESULTS_CSV):
@@ -686,9 +709,19 @@ def mvroc_periodograms():
     skipped = []
 
     for i, provid in enumerate(selected["provid"], start=1):
+        if quiet:
+            print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+            sys.stdout = log
         if mv.already_in_outputs(provid, RESULTS_CSV):
             print(f"{provid}: already in periodograms.csv, skip")
             skipped.append(provid)
+            if quiet:
+                sys.stdout = screen_and_log
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"  elapsed: {elapsed / 60.0:.1f} m ({i}/{len(selected)}), "
+                    f"ok={len(succeeded)}, fail={len(failed)}"
+                )
             continue
 
         # --> Run the democratic periodogram for the target asteroid.
@@ -698,6 +731,8 @@ def mvroc_periodograms():
         else:
             failed.append(provid)
 
+        if quiet:
+            sys.stdout = screen_and_log
         elapsed = time.perf_counter() - t0
         print(
             f"  elapsed: {elapsed / 60.0:.1f} m ({i}/{len(selected)}), "

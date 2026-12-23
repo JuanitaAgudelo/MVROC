@@ -2,7 +2,7 @@
 
 How to write a stage driver under `pipeline/`. Global variables and helpers of the pipeline: `mvroc.py` . Reference implementations:
 `crossmatches.py`, `orbits.py`, `states.py`, `mois.py`, `periodograms.py`,
-`foldings.py`, `solutions.py`, `taxonomies.py`.
+`foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`.
 
 ---
 
@@ -52,6 +52,7 @@ pipeline/                       # cwd for every driver
   mois.py
   periodograms.py
   foldings.py
+  mocs_OI.py
   solutions.py
   taxonomies.py
   PATTERN.md
@@ -166,17 +167,15 @@ file named `photometry.*`.
 | 4 | `mois` | `inputs/obs_sbn_X05_full.parquet`, `outputs/states/states.parquet` | `outputs/mois/mois.parquet`, `mois.log` |
 | 5 | `periodograms` | photometry = mois + states + crossmatches | `outputs/periodograms/periodograms.csv`, `periodograms_figures/*_periodogram.webp`, `periodograms.log` |
 | 6 | `foldings` | `outputs/periodograms/periodograms.csv` + photometry | `outputs/foldings/foldings.csv`, `foldings_figures/*_folding.webp`, `foldings.log` |
-| 7 | `mocs` | `outputs/foldings/foldings.csv` (visual / selected periods) | `outputs/mocs/mocs.csv` |
+| 7 | `mocs` | `outputs/foldings/foldings_figures/.gallapp_multi`, `outputs/foldings/foldings.csv`, `outputs/periodograms/periodograms.csv` | `outputs/mocs/mocs.csv`, `mocs.log` |
 | 8 | `solutions` | `outputs/mocs/mocs.csv` + photometry | `outputs/solutions/solutions.csv`, `solutions_figures/*_solution.webp`, `solutions.log` |
-| 9 | shapefit | `outputs/solutions/solutions.csv` | (future) |
-| 10 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `taxonomies_figures/*_taxonomy.webp`, `taxonomies_figures/taxonomies_overview.webp`, `taxonomies.log` |
+| 9 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `taxonomies_figures/*_taxonomy.webp`, `taxonomies_figures/taxonomies_overview.webp`, `taxonomies.log` |
+| 10 | shapefit | `outputs/solutions/solutions.csv` | (future; last stage) |
 
-`crossmatches`, `orbits`, `states` and `mois` have drivers. Until the
-remaining early-stage drivers exist, their outputs may be **simulated** or
-come from Drive under `outputs/<stage>/` (currently `mocs`). Column schemas
-still apply (Appendix A).
+`crossmatches`, `orbits`, `states`, `mois` and `mocs` have drivers.
+Column schemas still apply (Appendix A).
 
-`taxonomies` is the **last** stage. Until `solutions.py` has run over the full
+`taxonomies` runs after `solutions` and before shapefit. Until `solutions.py` has run over the full
 catalogue, `solutions.csv` is completed with simulated rows (colors of the
 MVROC catalogue `code/data/mvroc (1).csv`) by:
 
@@ -201,8 +200,8 @@ written by `solutions.py`.
 
 ```text
 inputs → crossmatches → orbits → states → mois
-  → periodograms → foldings → mocs → solutions → shapefit
-  → taxonomies
+  → periodograms → foldings → mocs → solutions → taxonomies
+  → shapefit
 ```
 
 **`crossmatches.py`** reads `inputs/obs_sbn_X05_full.parquet` and
@@ -254,8 +253,19 @@ and writes:
 - `outputs/foldings/foldings_figures/<provid>_folding.webp`
 - `outputs/foldings/foldings.log`
 
-**`mocs`** (future driver) selects which folded periods are retained after
-visual review and writes `outputs/mocs/mocs.csv`.
+**`mocs_OI.py`** reads the human classification in
+`outputs/foldings/foldings_figures/.gallapp_multi`, the panel periods in
+`outputs/foldings/foldings.csv` and `n_obs` plus `p_rot_dem_h` from
+`outputs/periodograms/periodograms.csv`, and writes:
+
+- `outputs/mocs/mocs.csv` (one row per asteroid with at least one
+  select-1 ... select-5 panel)
+- `outputs/mocs/mocs.log`
+
+Panel 1 is the first foldings.csv row of that provid. A figure marked
+only j, only g, or only j and g is not a MOC. A figure that also carries
+j or g still enters when it has a selected panel; j and g do not choose
+the solution.
 
 **`solutions.py`** reads:
 
@@ -268,7 +278,7 @@ and writes:
 - `outputs/solutions/solutions_figures/<provid>_solution.webp`
 - `outputs/solutions/solutions.log`
 
-**`taxonomies.py`** (last stage) reads:
+**`taxonomies.py`** reads:
 
 - `outputs/solutions/solutions.csv` (`g-r`, `r-i`, `i-z` and their errors)
 
@@ -490,6 +500,10 @@ One positional argument only:
 python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | python <stage>.py all
 ```
 
+`periodograms.py` and `foldings.py` also accept `all quiet`. The terminal
+then prints only the asteroid banner and the elapsed line
+(`elapsed`, progress, ok, fail). The log keeps the full text.
+
 ```python
 # --> Check command-line arguments.
 if len(sys.argv) != 2:
@@ -662,7 +676,7 @@ def mvroc_solutions():
 
     Stage: solutions
     Upstream: mocs
-    Downstream: shapefit
+    Downstream: taxonomies
 
     Command-line
     ------------
@@ -1002,7 +1016,7 @@ Also written under `outputs/solutions/`:
 
 ### A.12 `outputs/taxonomies/taxonomies.csv`
 
-Taxonomic class of every solution (last stage). **One row per solution** of
+Taxonomic class of every solution. **One row per solution** of
 `solutions.csv`. Method of `code/taxonomies_classification.ipynb`:
 reflectances normalised to g with the LSST AB solar magnitudes, gri slope from
 a weighted straight-line fit anchored at `R_g = 1` (with the covariance of

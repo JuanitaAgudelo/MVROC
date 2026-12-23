@@ -6,7 +6,7 @@ diverge, prefer the code and then update this file:
 - `pipeline/PATTERN.md` — layout, stages, data download, column schemas
 - `pipeline/mvroc.py` — shared helpers
 - `pipeline/crossmatches.py`, `orbits.py`, `states.py`, `mois.py`,
-  `periodograms.py`, `foldings.py`, `solutions.py` — reference drivers
+  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py` — reference drivers
 
 ---
 
@@ -55,7 +55,8 @@ Stage order (see `PATTERN.md` section 3):
 
 ```text
 inputs → crossmatches → orbits → states → mois
-  → periodograms → foldings → mocs → solutions → shapefit
+  → periodograms → foldings → mocs → solutions → taxonomies
+  → shapefit
 ```
 
 If a historical procedure mixes several steps, split into thin drivers along
@@ -160,6 +161,9 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
 ```
 
 - Underscores → spaces (`1981_US22` → `1981 US22`), except `all`.
+- `periodograms.py` and `foldings.py` also accept `all quiet`: the terminal
+  prints only the asteroid name and the elapsed line; the log keeps the
+  full text.
 - No argparse; no force / fig-dir flags.
 - Hard-code near-constant parameters.
 - `qplot=True` is fine when it separates science from plotting.
@@ -183,6 +187,8 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
   (`flag_updated = 1`)
 - Exception: `mois.parquet` is a filtered observation subset; `mois.py all`
   rewrites it. A single provid only prints the quality decision.
+- Exception: `mocs.csv` is rebuilt from the gallapp classification;
+  `mocs_OI.py all` rewrites it. A single provid only prints the MOC decision.
 - Schema guard: call `mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)`
   at start so rows are never appended under an old header
 

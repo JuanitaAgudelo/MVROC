@@ -3,7 +3,7 @@
 
 Stage: solutions
 Upstream: mocs (outputs/mocs/mocs.csv) + photometry (mois, states, crossmatches)
-Downstream: shapefit
+Downstream: taxonomies
 
 Usage (always from the pipeline/ directory):
 
@@ -521,7 +521,7 @@ def mvroc_solutions():
 
     Stage: solutions
     Upstream: mocs
-    Downstream: shapefit
+    Downstream: taxonomies
 
     Command-line
     ------------
