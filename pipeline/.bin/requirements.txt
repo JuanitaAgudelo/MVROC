@@ -8,3 +8,4 @@ scipy
 pillow
 gdown
 spiceypy
+space-classy

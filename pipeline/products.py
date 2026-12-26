@@ -16,7 +16,9 @@ pipeline. Writes the public products under ../products/: the orbital-class
 histogram in gallery/, the LaTeX reports and their markdown versions in
 reports/, the folding and solution figures used for public classification,
 the literature-period figure against Greenstreet et al., Vavilov et al.
-and SBDB, a dated catalogue release, mvroc_latest.csv,
+and SBDB, the taxonomy overview, the period-diameter figure with the
+cohesion curves of Vavilov et al. (2026), a dated catalogue release,
+mvroc_latest.csv,
 RELEASE.md and mvroc_quickstart.ipynb. The stage log is
 outputs/products/products.log.
 """
@@ -33,10 +35,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
+from matplotlib.ticker import FuncFormatter
 
 import classification as cl
 import mvroc as mc
 import mvroc_common as mv
+import taxonomies as tx
 
 # ---------------------------------------------------------------------------
 # Products constants
@@ -50,9 +54,16 @@ RELEASES_DIR = f"{PRODUCTS_DIR}/releases"
 REPORTS_DIR = f"{PRODUCTS_DIR}/reports"
 HISTOGRAM_PNG = f"{GALLERY_DIR}/orbital_distribution.png"
 LITERATURE_PNG = f"{GALLERY_DIR}/mvroc_vs_literature_periods.png"
+TAXONOMY_PNG = f"{GALLERY_DIR}/mic_taxonomies.png"
+PERIOD_DIAMETER_PNG = f"{GALLERY_DIR}/period_vs_diameter.png"
+PAPER_FIGS = "../paper/figs"
+PAPER_TAXONOMY_PNG = f"{PAPER_FIGS}/mic_tax.png"
+PAPER_PERIOD_DIAMETER_PNG = f"{PAPER_FIGS}/period_vs_diameter.png"
 VAVILOV_CSV = "inputs/vavilov_et_al_2026.csv"
 COUNTS_TEX = f"{REPORTS_DIR}/tab_pipeline.tex"
 FAST_ROTATORS_TEX = f"{REPORTS_DIR}/tab_fastrotators.tex"
+FAST_ROTATORS_TEX_B = f"{REPORTS_DIR}/tab_fastrotators_b.tex"
+FAST_ROTATOR_PAGE = 36
 PIPELINE_MD = f"{REPORTS_DIR}/pipeline.md"
 FAST_ROTATORS_MD = f"{REPORTS_DIR}/fastrotators.md"
 FAST_ROTATOR_H = 1.0
@@ -628,6 +639,896 @@ def literature_periods_plot(catalogue):
     return save_png(fig, LITERATURE_PNG, skip_watermark=(axes[0],))
 
 
+# Cohesion curves of Vavilov et al. (2026), Figure 4. The disruption
+# criterion is that of Sánchez and Scheeres. The density is 1.5 g/cm3,
+# and the friction angle is pi/2.
+G_SI = 6.67430e-11
+RHO_COHESION = 1500.0
+PHI_COHESION = np.pi / 2.0
+COHESION_CURVES = (
+    (1.0, "1 Pa"),
+    (100.0, "1 hPa"),
+    (1.0e3, "1 kPa"),
+    (1.0e4, "10 kPa"),
+    (1.0e5, "100 kPa"),
+    (1.0e6, "1 MPa"),
+    (1.0e7, "10 MPa"),
+)
+COHESION_LABEL_BOX = {
+    "boxstyle": "square,pad=0.35",
+    "facecolor": "white",
+    "edgecolor": "black",
+    "linewidth": 0.6,
+}
+
+
+def taxonomy_overview_table(taxonomies):
+    """Solutions of the asteroids that keep one letter class.
+
+    Parameters
+    ----------
+    taxonomies : pandas.DataFrame
+        taxonomies.csv rows.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Solutions with colours whose asteroid has the same letter class
+        in every solution that has colours.
+    """
+    data = taxonomies[taxonomies["taxonomy_lsst"].astype(str) != tx.NO_DATA].copy()
+    if data.empty:
+        return data
+    summary = data.groupby("provid")["taxonomy_lsst"].apply(
+        lambda classes: tx.object_class(list(classes))[0]
+    )
+    data["object_class"] = data["provid"].map(summary)
+    return data[data["object_class"].isin(tx.CLASSES)].copy()
+
+
+def taxonomy_overview_plot(taxonomies):
+    """Taxonomy plane of the MIC solutions with one class.
+
+    The indeterminate and unclassified solutions are left out. The
+    figure is the public overview previously written by taxonomies.py.
+
+    Parameters
+    ----------
+    taxonomies : pandas.DataFrame
+        taxonomies.csv rows.
+
+    Returns
+    -------
+    str
+        Path of the written PNG.
+    """
+    cons = taxonomy_overview_table(taxonomies)
+    if cons.empty:
+        raise SystemExit("No asteroid with one taxonomic class.")
+    fig, ax = plt.subplots(figsize=(12, 7.2), layout="constrained")
+    tx.taxonomy_plane(ax, cons["slope_lsst"], cons["i_z"])
+    for cls in sorted(cons["taxonomy_lsst"].unique()):
+        part = cons[cons["taxonomy_lsst"] == cls]
+        ax.errorbar(
+            part["slope_lsst"],
+            part["i_z"],
+            xerr=part["slope_lsst_err"],
+            yerr=part["i_z_err"],
+            fmt="o",
+            ms=8,
+            color=tx.CLASS_COLORS[cls],
+            mec="k",
+            mew=0.6,
+            elinewidth=0.8,
+            alpha=0.9,
+            zorder=4,
+            label=(
+                f"{cls} ({part['provid'].nunique()} asteroids, "
+                f"{len(part)} solutions)"
+            ),
+        )
+    ax.set_title(
+        "MVROC: same class in every solution "
+        f"({cons['provid'].nunique()} asteroids)",
+        fontsize=14,
+    )
+    ax.legend(loc="lower left", fontsize=11, framealpha=0.9)
+    fig.suptitle("MVROC taxonomies (Carruba et al. 2026 boxes, LSST)", fontsize=15)
+    return save_png(fig, TAXONOMY_PNG)
+
+
+NO_CLASS = "no class."
+NO_CLASS_COLOR = "#9A9A9A"
+# Class colours for the size taxonomy in mvroc.csv. Letter classes
+# shared with the colour taxonomy keep the colours of the taxonomy
+# plane. M and K appear only in the classy classification.
+SIZE_CLASS_COLORS = dict(tx.CLASS_COLORS)
+SIZE_CLASS_COLORS.update({"M": "#E69F00", "K": "#56B4E9"})
+HPA_COHESION = 100.0
+KPA_COHESION = 1000.0
+TEN_KPA_COHESION = 10000.0
+SPIN_LIMIT_H = 2.2
+
+
+def taxonomy_plot_label(label):
+    """Legend label of one calculated taxonomy.
+
+    Letter classes keep their letter. Solutions without a letter
+    class share the label no class.
+
+    Parameters
+    ----------
+    label : str
+        taxonomy_size of the solution.
+
+    Returns
+    -------
+    str
+    """
+    label = str(label)
+    if label in SIZE_CLASS_COLORS:
+        return label
+    return NO_CLASS
+
+
+def taxonomy_color(label):
+    """Colour of one calculated taxonomy.
+
+    Letter classes shared with the colour taxonomy keep the colours
+    of the taxonomy plane. M and K use the size-class colours.
+    Solutions without a letter class share one grey.
+
+    Parameters
+    ----------
+    label : str
+        taxonomy_size of the solution, or the no-class label.
+
+    Returns
+    -------
+    str
+    """
+    label = taxonomy_plot_label(label)
+    if label in SIZE_CLASS_COLORS:
+        return SIZE_CLASS_COLORS[label]
+    return NO_CLASS_COLOR
+
+
+def taxonomy_plot_order(labels):
+    """Taxonomy labels in legend order.
+
+    Parameters
+    ----------
+    labels : iterable of str
+        taxonomy_size values.
+
+    Returns
+    -------
+    list of str
+    """
+    present = set(taxonomy_plot_label(label) for label in labels)
+    order = list(SIZE_CLASS_COLORS) + [NO_CLASS]
+    return [label for label in order if label in present]
+
+
+def float_tick(value, _position):
+    """Log-axis tick written as a decimal number.
+
+    Parameters
+    ----------
+    value : float
+        Tick position.
+    _position : int
+        Tick index, unused.
+
+    Returns
+    -------
+    str
+        Empty when the value is not positive, otherwise the number
+        without scientific notation.
+
+    Examples
+    --------
+    >>> float_tick(0.1, 0)
+    '0.1'
+    >>> float_tick(1.0, 0)
+    '1'
+    """
+    if not np.isfinite(value) or value <= 0:
+        return ""
+    return f"{value:g}"
+
+
+def cohesion_period_h(diameter_km, cohesion_pa):
+    """Shortest rotation period held by a given cohesion.
+
+    The curve follows Vavilov et al. (2026). For a sphere the
+    gravitational term is 4 pi G rho / 3. With the friction angle
+    pi/2 the cohesion term is half the yield strength divided by
+    rho R^2. The period is returned in hours.
+
+    Parameters
+    ----------
+    diameter_km : array-like
+        Diameter in km.
+    cohesion_pa : float
+        Cohesive strength in pascal.
+
+    Returns
+    -------
+    numpy.ndarray
+        Critical rotation period in hours.
+    """
+    radius_m = 0.5 * np.asarray(diameter_km, dtype=float) * 1000.0
+    omega_g2 = (4.0 / 3.0) * np.pi * G_SI * RHO_COHESION
+    factor = (3.0 - np.sin(PHI_COHESION)) / (3.0 + np.sin(PHI_COHESION))
+    omega2 = omega_g2 + factor * float(cohesion_pa) / (
+        RHO_COHESION * radius_m ** 2
+    )
+    return 2.0 * np.pi / np.sqrt(omega2) / 3600.0
+
+
+def required_cohesion_pa(diameter_km, period_h):
+    """Cohesion required to keep the observed spin bound.
+
+    The inverse of the spherical form of the Vavilov et al. (2026)
+    curves. A non-positive value means that self-gravity alone is
+    enough.
+
+    Parameters
+    ----------
+    diameter_km, period_h : array-like
+        Diameter in km and rotation period in hours.
+
+    Returns
+    -------
+    numpy.ndarray
+        Required cohesion in pascal.
+    """
+    radius_m = 0.5 * np.asarray(diameter_km, dtype=float) * 1000.0
+    period_h = np.asarray(period_h, dtype=float)
+    omega = 2.0 * np.pi / (period_h * 3600.0)
+    omega_g2 = (4.0 / 3.0) * np.pi * G_SI * RHO_COHESION
+    factor = (3.0 - np.sin(PHI_COHESION)) / (3.0 + np.sin(PHI_COHESION))
+    return (omega ** 2 - omega_g2) * RHO_COHESION * radius_m ** 2 / factor
+
+
+def spin_marker(period_h, cohesion_pa):
+    """Marker of one solution from its period and required cohesion.
+
+    Parameters
+    ----------
+    period_h : float
+        Rotation period in hours.
+    cohesion_pa : float
+        Required cohesion in pascal.
+
+    Returns
+    -------
+    str
+        square, pentagon, triangle, diamond or star.
+    """
+    if cohesion_pa > TEN_KPA_COHESION:
+        return "star"
+    if cohesion_pa > KPA_COHESION:
+        return "diamond"
+    if period_h < FAST_ROTATOR_H:
+        return "triangle"
+    if period_h < SPIN_LIMIT_H and cohesion_pa > HPA_COHESION:
+        return "pentagon"
+    return "square"
+
+
+def cohesion_label_anchor(diameters, periods, obstacles, occupied, limits):
+    """Point on a cohesion curve where its label stays off the data.
+
+    The label is centred on the curve. The chosen point keeps a margin
+    from the axes and from the plotted solutions, and it stays apart
+    from the labels already placed on the same panel.
+
+    Parameters
+    ----------
+    diameters, periods : numpy.ndarray
+        Curve samples, diameter in km and period in hours.
+    obstacles : numpy.ndarray
+        Plotted points, shape (n, 2), diameter and period.
+    occupied : list of tuple
+        Label anchors already placed on this panel.
+    limits : tuple
+        xmin, xmax, ymin, ymax of the panel.
+
+    Returns
+    -------
+    tuple or None
+        Diameter and period of the label, or None if the curve is
+        outside the panel.
+    """
+    xmin, xmax, ymin, ymax = limits
+    # Keep the white label box off the lower axis. A curve that stays
+    # below that floor is labelled at its highest point inside the panel.
+    floor = ymin * (1.9 if ymin < 0.08 else 1.75)
+    visible = (
+        (diameters >= xmin * 10 ** 0.05)
+        & (diameters <= xmax / 10 ** 0.05)
+        & (periods >= ymin)
+        & (periods <= ymax / 10 ** 0.06)
+    )
+    index = np.flatnonzero(visible)
+    if index.size == 0:
+        return None
+    if obstacles.size:
+        obs = np.log10(obstacles)
+
+    def gaps(pick):
+        x = float(diameters[pick])
+        y = float(periods[pick])
+        point = np.log10([x, y])
+        clearance = 1.0
+        if obstacles.size:
+            clearance = float(
+                np.min(np.hypot(obs[:, 0] - point[0], obs[:, 1] - point[1]))
+            )
+        separation = 1.0
+        if occupied:
+            other = np.log10(np.asarray(occupied, dtype=float))
+            separation = float(
+                np.min(np.hypot(other[:, 0] - point[0], other[:, 1] - point[1]))
+            )
+        return x, y, clearance, separation
+
+    clear = []
+    fallback = None
+    fallback_score = -np.inf
+    for pick in index:
+        x, y, clearance, separation = gaps(pick)
+        score = clearance + 0.4 * separation
+        if score > fallback_score:
+            fallback_score = score
+            fallback = (x, y)
+        if y >= floor and clearance >= 0.13 and separation >= 0.16:
+            clear.append((y, x))
+    if clear:
+        y, x = min(clear)
+        return (x, y)
+    return fallback
+
+
+# Label anchors for the fast rotators on the period-diameter figure.
+# Each name sits near its point, off the diameter bar and the other names.
+FAST_ROTATOR_LABELS = {
+    "2025 HZ6": (0.016, 0.42),
+    "2025 ME68": (0.070, 1.12),
+    "2025 MU15": (0.095, 0.36),
+    "2025 HH67": (0.070, 0.255),
+    "2025 KQ25": (0.115, 0.50),
+    "2025 MN25": (0.28, 0.33),
+    "2026 DJ38": (0.22, 0.70),
+    "2025 HL54": (0.28, 0.58),
+    "2025 HF75": (0.095, 0.82),
+    "2025 MU8": (0.95, 0.98),
+    "2014 UZ235": (3.15, 0.66),
+    "2006 VO46": (2.15, 0.50),
+    "2015 DO280": (1.70, 0.40),
+    "2021 RF115": (0.28, 0.28),
+    "2025 MG56": (0.62, 0.24),
+    "2025 MV71": (0.55, 0.185),
+    "2025 MN74": (3.20, 0.175),
+    "2016 UO174": (3.40, 0.88),
+}
+
+
+def place_fr_labels(panel, targets, limits, obstacles):
+    """Place one asteroid name beside each fast rotator.
+
+    Candidate positions are tried in log diameter and log period.
+    A label is kept only if its box stays inside the panel and does
+    not cover a point or a label already placed.
+
+    Parameters
+    ----------
+    panel : matplotlib.axes.Axes
+        Period-diameter panel, already in logarithmic scales.
+    targets : list of tuple
+        provid, diameter in km and period in hours.
+    limits : tuple
+        xmin, xmax, ymin, ymax of the panel.
+    obstacles : numpy.ndarray
+        Diameter and period samples that the label must not cover.
+    """
+    xmin, xmax, ymin, ymax = limits
+    log_limits = np.log10([xmin, xmax, ymin, ymax])
+    # Half-size of an asteroid name, in decades, on this panel.
+    half_x = 0.155
+    half_y = 0.036
+    offsets = [
+        (0.22, 0.050),
+        (0.22, -0.055),
+        (-0.23, 0.050),
+        (-0.23, -0.055),
+        (0.22, 0.100),
+        (0.22, -0.105),
+        (-0.23, 0.100),
+        (-0.23, -0.105),
+        (0.28, 0.000),
+        (-0.29, 0.000),
+        (0.00, 0.095),
+        (0.00, -0.100),
+        (0.28, 0.080),
+        (-0.29, -0.085),
+        (0.34, 0.045),
+        (-0.35, -0.050),
+        (0.34, -0.090),
+        (-0.35, 0.095),
+    ]
+    placed = []
+    if obstacles.size:
+        points = np.log10(obstacles)
+    else:
+        points = np.log10([[x, y] for _, _, x, y in targets])
+    for provid, x, y in targets:
+        if provid in FAST_ROTATOR_LABELS:
+            label_x, label_y = FAST_ROTATOR_LABELS[provid]
+            panel.text(
+                label_x,
+                label_y,
+                provid,
+                color="#B00020",
+                fontsize=6.5,
+                ha="center",
+                va="center",
+                zorder=5,
+                clip_on=True,
+            )
+            continue
+        origin = np.log10([x, y])
+        chosen = None
+        fallback = None
+        fallback_hits = None
+        for dx, dy in offsets:
+            centre = origin + [dx, dy]
+            if (
+                centre[0] - half_x < log_limits[0]
+                or centre[0] + half_x > log_limits[1]
+                or centre[1] - half_y < log_limits[2]
+                or centre[1] + half_y > log_limits[3]
+            ):
+                continue
+            point_hits = int(
+                np.count_nonzero(
+                    (np.abs(points[:, 0] - centre[0]) < half_x + 0.025)
+                    & (np.abs(points[:, 1] - centre[1]) < half_y + 0.020)
+                )
+            )
+            label_hits = sum(
+                abs(centre[0] - other[0]) < 2 * half_x
+                and abs(centre[1] - other[1]) < 2 * half_y
+                for other in placed
+            )
+            hits = point_hits + 3 * label_hits
+            if fallback_hits is None or hits < fallback_hits:
+                fallback = centre
+                fallback_hits = hits
+            if hits == 0:
+                chosen = centre
+                break
+        if chosen is None:
+            chosen = fallback if fallback is not None else origin + offsets[0]
+        placed.append(chosen)
+        panel.text(
+            10 ** chosen[0],
+            10 ** chosen[1],
+            provid,
+            color="#B00020",
+            fontsize=6.5,
+            ha="center",
+            va="center",
+            zorder=5,
+            clip_on=True,
+        )
+
+
+def period_diameter_obstacles(rest, fast, limits, zoom=False):
+    """Solutions and fast-rotator error bars inside one panel.
+
+    Parameters
+    ----------
+    rest, fast : pandas.DataFrame
+        Solutions drawn on the period-diameter figure.
+    limits : tuple
+        xmin, xmax, ymin, ymax of the panel.
+
+    Returns
+    -------
+    numpy.ndarray
+        Diameter and period samples used to keep the cohesion labels
+        off the data.
+    """
+    xmin, xmax, ymin, ymax = limits
+    samples = []
+    for frame in (rest, fast):
+        if frame.empty:
+            continue
+        samples.append(
+            np.column_stack(
+                [
+                    frame["D_km"].to_numpy(dtype=float),
+                    frame["p_rot_h"].to_numpy(dtype=float),
+                ]
+            )
+        )
+    if not fast.empty:
+        for _, row in fast.iterrows():
+            low = float(row["D_km_min"])
+            high = float(row["D_km_max"])
+            if not (np.isfinite(low) and np.isfinite(high) and high > low > 0):
+                continue
+            bar = np.geomspace(low, high, 7)
+            samples.append(
+                np.column_stack([bar, np.full(bar.shape, float(row["p_rot_h"]))])
+            )
+        for _, group in fast.groupby("provid", sort=False):
+            row = group.loc[group["p_rot_h"].idxmin()]
+            name_x = float(row["D_km"]) * np.array([1.08, 1.18, 1.30])
+            samples.append(
+                np.column_stack(
+                    [name_x, np.full(name_x.shape, float(row["p_rot_h"]))]
+                )
+            )
+    if not samples:
+        return np.empty((0, 2))
+    points = np.vstack(samples)
+    inside = (
+        np.isfinite(points[:, 0])
+        & np.isfinite(points[:, 1])
+        & (points[:, 0] >= xmin)
+        & (points[:, 0] <= xmax)
+        & (points[:, 1] >= ymin)
+        & (points[:, 1] <= ymax)
+    )
+    return points[inside]
+
+
+def period_diameter_plot(catalogue):
+    """Rotation period against estimated diameter, with cohesion curves.
+
+    Every MIC solution is drawn at its own period. The diameter and
+    its range belong to the asteroid. Normal rotators are small
+    squares. Solutions shorter than 2.2 h that require more than
+    1 hPa are pentagons, the rapid rotators, of the same size as the
+    normal rotators. Solutions shorter than 1 h are triangles, the
+    fast rotators. Solutions that require more than 1 kPa and at most
+    10 kPa are diamonds, the super fast rotators. Solutions that
+    require more than 10 kPa are stars, the ultra fast rotators.
+    Fast rotators, super fast rotators and ultra fast rotators carry
+    the diameter error. The density is 1.5 g/cm3. Points are coloured
+    by taxonomy_size, the class stored for the size estimate.
+    Solutions of the same asteroid are joined by a vertical line.
+
+    Parameters
+    ----------
+    catalogue : pandas.DataFrame
+        mvroc.csv, with p_rot_h, D_km, D_km_min and D_km_max.
+
+    Returns
+    -------
+    str
+        Path of the written PNG.
+    """
+    table = catalogue.copy()
+    table["provid"] = table["provid"].astype(str)
+    table["p_rot_h"] = pd.to_numeric(table["p_rot_h"], errors="coerce")
+    table["D_km"] = pd.to_numeric(table["D_km"], errors="coerce")
+    table["D_km_min"] = pd.to_numeric(table["D_km_min"], errors="coerce")
+    table["D_km_max"] = pd.to_numeric(table["D_km_max"], errors="coerce")
+    table = table[
+        np.isfinite(table["p_rot_h"])
+        & np.isfinite(table["D_km"])
+        & (table["p_rot_h"] > 0)
+        & (table["D_km"] > 0)
+    ]
+    if table.empty:
+        raise SystemExit("No MIC solution with a period and a diameter.")
+
+    table["taxonomy_size"] = table["taxonomy_size"].fillna("").astype(str)
+    table["cohesion_pa"] = required_cohesion_pa(table["D_km"], table["p_rot_h"])
+    table["marker"] = [
+        spin_marker(period, cohesion)
+        for period, cohesion in zip(table["p_rot_h"], table["cohesion_pa"])
+    ]
+    fast_names = set(table.loc[table["p_rot_h"] < FAST_ROTATOR_H, "provid"])
+    barred_names = set(
+        table.loc[table["marker"].isin(["triangle", "diamond", "star"]), "provid"]
+    )
+    rest = table[~table["provid"].isin(barred_names)]
+    fast = table[table["provid"].isin(fast_names)]
+    barred = table[table["marker"].isin(["triangle", "diamond", "star"])]
+
+    diameters = np.logspace(-2.3, 1.4, 700)
+    fig, ax = plt.subplots(figsize=(8.4, 6.6), layout="constrained")
+    ax.set_xlim(0.01, 10.0)
+    ax.set_ylim(0.1, 48.0)
+    for panel, zoom in ((ax, False),):
+        limits = (0.01, 10.0, 0.1, 48.0)
+        label_period = 0.135
+        curves = []
+        for cohesion, label in COHESION_CURVES:
+            periods = cohesion_period_h(diameters, cohesion)
+            curves.append((cohesion, diameters, periods, label))
+        # Bands between successive curves. The first band, between
+        # 1 Pa and 1 hPa, is the lightest; each following band is
+        # darker by 0.1 in alpha.
+        for band, ((_, _, upper, _), (_, _, lower, _)) in enumerate(
+            zip(curves[:-1], curves[1:])
+        ):
+            panel.fill_between(
+                diameters,
+                lower,
+                upper,
+                color="k",
+                alpha=0.1 * (band + 1),
+                linewidth=0,
+                zorder=0,
+            )
+        for _, curve_d, periods, _ in curves:
+            panel.plot(
+                curve_d,
+                periods,
+                color="k",
+                lw=1.2,
+                zorder=1,
+            )
+        normal = table[table["marker"] == "square"]
+        normal_tax = normal["taxonomy_size"].map(taxonomy_plot_label)
+        for cls in taxonomy_plot_order(normal["taxonomy_size"]):
+            part = normal[normal_tax == cls]
+            panel.scatter(
+                part["D_km"],
+                part["p_rot_h"],
+                s=8,
+                marker="s",
+                color=taxonomy_color(cls),
+                alpha=1.0,
+                linewidths=0,
+                zorder=2,
+            )
+        period_label_box = {
+            "boxstyle": "square,pad=0.25",
+            "facecolor": "white",
+            "edgecolor": "none",
+        }
+        for period_line, label in ((2.2, "2.2 h"), (1.0, "1 h")):
+            panel.axhline(
+                period_line,
+                color="0.25",
+                ls="--",
+                lw=1.0,
+                zorder=1,
+            )
+            panel.text(
+                0.0128,
+                period_line,
+                label,
+                color="k",
+                fontsize=7,
+                ha="left",
+                va="center",
+                zorder=6,
+                clip_on=True,
+                bbox=period_label_box,
+            )
+        xmin, xmax, ymin, ymax = limits
+        for _, group in table.groupby("provid", sort=False):
+            if len(group) < 2:
+                continue
+            periods = group["p_rot_h"].to_numpy(dtype=float)
+            diameter = float(group["D_km"].iloc[0])
+            panel.plot(
+                [diameter, diameter],
+                [float(periods.min()), float(periods.max())],
+                color=taxonomy_color(group["taxonomy_size"].iloc[0]),
+                lw=0.8,
+                alpha=0.2,
+                zorder=2.5,
+                solid_capstyle="butt",
+            )
+        rapid = table[table["marker"] == "pentagon"]
+        rapid_tax = rapid["taxonomy_size"].map(taxonomy_plot_label)
+        for cls in taxonomy_plot_order(rapid["taxonomy_size"]):
+            part = rapid[rapid_tax == cls]
+            panel.scatter(
+                part["D_km"],
+                part["p_rot_h"],
+                s=8,
+                marker="p",
+                color=taxonomy_color(cls),
+                alpha=1.0,
+                linewidths=0,
+                zorder=2,
+            )
+        marker_style = {
+            "triangle": ("^", 36),
+            "diamond": ("D", 42),
+            "star": ("*", 110),
+        }
+        for provid, group in barred.groupby("provid", sort=False):
+            ordered = group.sort_values("solution_id")
+            x = ordered["D_km"].to_numpy(dtype=float)
+            y = ordered["p_rot_h"].to_numpy(dtype=float)
+            xerr = np.vstack(
+                [
+                    np.clip(x - ordered["D_km_min"].to_numpy(dtype=float), 0, None),
+                    np.clip(ordered["D_km_max"].to_numpy(dtype=float) - x, 0, None),
+                ]
+            )
+            panel.errorbar(
+                x,
+                y,
+                xerr=xerr,
+                fmt="none",
+                ecolor="#B00020",
+                elinewidth=0.9,
+                capsize=2.0,
+                zorder=4,
+            )
+            for marker, part in ordered.groupby("marker", sort=False):
+                style, size = marker_style[marker]
+                panel.scatter(
+                    part["D_km"],
+                    part["p_rot_h"],
+                    s=size,
+                    marker=style,
+                    c=[taxonomy_color(value) for value in part["taxonomy_size"]],
+                    alpha=1.0,
+                    edgecolors="white",
+                    linewidths=0.7,
+                    zorder=5,
+                )
+        panel.set_xscale("log")
+        panel.set_yscale("log")
+        panel.set_xlabel("Diameter [km]")
+        panel.grid(True, which="both", linestyle=":", color="k", alpha=0.1)
+        panel.xaxis.set_major_formatter(FuncFormatter(float_tick))
+        panel.yaxis.set_major_formatter(FuncFormatter(float_tick))
+        targets = []
+        for provid, group in fast.groupby("provid", sort=False):
+            label_row = group.loc[group["p_rot_h"].idxmin()]
+            x_label = float(label_row["D_km"])
+            y_label = float(label_row["p_rot_h"])
+            if xmin <= x_label <= xmax and ymin <= y_label <= ymax:
+                targets.append((provid, x_label, y_label))
+        targets.sort(key=lambda item: item[2])
+        place_fr_labels(
+            panel,
+            targets,
+            limits,
+            period_diameter_obstacles(rest, barred, limits, zoom=zoom),
+        )
+        obstacles = period_diameter_obstacles(rest, barred, limits, zoom=zoom)
+        occupied = []
+        for cohesion, curve_d, curve_p, label in curves:
+            if label == "1 Pa":
+                x_label = 0.02
+                y_label = float(np.interp(x_label, curve_d, curve_p))
+            else:
+                inside = (curve_d >= xmin) & (curve_d <= xmax)
+                reaches_label = bool(
+                    np.any(inside)
+                    and curve_p[inside].min() <= label_period
+                    and curve_p[inside].max() >= label_period
+                )
+                near_bottom = bool(
+                    np.any(inside) and curve_p[inside].min() < 1.4 * label_period
+                )
+                if reaches_label and near_bottom and ymin < label_period < ymax:
+                    x_label = float(np.interp(label_period, curve_p, curve_d))
+                    y_label = label_period
+                else:
+                    anchor = cohesion_label_anchor(
+                        curve_d, curve_p, obstacles, occupied, limits
+                    )
+                    if anchor is None:
+                        continue
+                    x_label, y_label = anchor
+            occupied.append((x_label, y_label))
+            ha = "center"
+            if x_label > 0.78 * xmax:
+                ha = "right"
+            panel.text(
+                x_label,
+                y_label,
+                label,
+                color="k",
+                fontsize=7,
+                ha=ha,
+                va="center",
+                zorder=6,
+                clip_on=True,
+                bbox=COHESION_LABEL_BOX,
+            )
+
+    ax.set_ylabel("Rotation period [h]")
+    ax.set_title(
+        f"MIC ({table['provid'].nunique()} asteroids, {len(table)} solutions)"
+    )
+    handles = []
+    tax = table["taxonomy_size"].astype(str)
+    for cls in taxonomy_plot_order(tax):
+        handles.append(
+            Line2D(
+                [0], [0], linestyle="none", marker="o", markersize=4.5,
+                markerfacecolor=taxonomy_color(cls),
+                markeredgecolor=taxonomy_color(cls),
+                label=cls,
+            )
+        )
+    tax_legend = ax.legend(
+        handles=handles,
+        loc="upper left",
+        ncol=4,
+        fontsize=7,
+        framealpha=0.92,
+    )
+    ax.add_artist(tax_legend)
+    marker_handles = [
+        Line2D(
+            [0], [0], linestyle="none", marker="s", markersize=4,
+            markerfacecolor="0.35", markeredgecolor="0.35",
+            label="Normal rotators",
+        ),
+        Line2D(
+            [0], [0], linestyle="none", marker="p", markersize=4,
+            markerfacecolor="0.35", markeredgecolor="0.35",
+            label="Rapid rotators",
+        ),
+        Line2D(
+            [0], [0], linestyle="none", marker="^", markersize=6,
+            markerfacecolor="0.35", markeredgecolor="white",
+            label="Fast rotators",
+        ),
+        Line2D(
+            [0], [0], linestyle="none", marker="D", markersize=5.5,
+            markerfacecolor="0.35", markeredgecolor="white",
+            label="Super fast rotators",
+        ),
+        Line2D(
+            [0], [0], linestyle="none", marker="*", markersize=11,
+            markerfacecolor="0.35", markeredgecolor="white",
+            label="Ultra fast rotators",
+        ),
+    ]
+    fig.canvas.draw()
+    tax_box = tax_legend.get_window_extent().transformed(ax.transAxes.inverted())
+    ax.legend(
+        handles=marker_handles,
+        loc="upper left",
+        bbox_to_anchor=(0.0, tax_box.y0),
+        bbox_transform=ax.transAxes,
+        fontsize=7,
+        framealpha=0.92,
+        borderaxespad=0.2,
+    )
+    return save_png(fig, PERIOD_DIAMETER_PNG)
+
+
+def copy_paper_figure(source, destination):
+    """Copy a gallery figure into the paper figure directory.
+
+    Parameters
+    ----------
+    source : str
+        PNG written under ../products/gallery/.
+    destination : str
+        Path under ../paper/figs/.
+
+    Returns
+    -------
+    str
+        Destination path.
+    """
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    shutil.copy2(source, destination)
+    return destination
+
+
 def orbital_distribution_plot(classified, moi_provids, mic_provids):
     """Plot orbital classes for all objects, the MOI and the MIC.
 
@@ -933,23 +1834,23 @@ def pipeline_counts(photometry):
     }
 
 
-def diameter_range_m(h_r):
-    """Diameter range in metres from the mean r-band absolute magnitude.
+def diameter_range_m(h_v):
+    """Diameter range in metres from the mean V-band absolute magnitude.
 
-    D = 1.329e6 m * 10**(-H_r / 5) / sqrt(p_V), with p_V from 0.25 to 0.05.
+    D = 1.329e6 m * 10**(-H_V / 5) / sqrt(p_V), with p_V from 0.25 to 0.05.
     The smaller diameter uses the higher albedo.
 
     Parameters
     ----------
-    h_r : float
-        Mean absolute magnitude in the r band.
+    h_v : float
+        Absolute magnitude H_V.
 
     Returns
     -------
     tuple of int
         Smaller and larger diameter, in metres.
     """
-    scale = 1.329e6 * 10 ** (-float(h_r) / 5.0)
+    scale = 1.329e6 * 10 ** (-float(h_v) / 5.0)
     small = int(round(scale / np.sqrt(0.25)))
     large = int(round(scale / np.sqrt(0.05)))
     return small, large
@@ -975,7 +1876,13 @@ def format_amplitude(value):
 
 
 def fast_rotator_rows(catalogue):
-    """One summary row per asteroid with a solution shorter than 1 h.
+    """One summary row per asteroid that requires more than 1 hPa.
+
+    The required cohesion uses the shortest period of the asteroid
+    and its nominal diameter, at a density of 1.5 g/cm3. FR means
+    more than 1 hPa and at most 1 kPa. SFR means more than 1 kPa
+    and at most 10 kPa. UFR means more than 10 kPa. The rows are
+    ordered by increasing mean period.
 
     Parameters
     ----------
@@ -985,47 +1892,94 @@ def fast_rotator_rows(catalogue):
     Returns
     -------
     list of dict
-        Mean period, magnitude, amplitude, axis ratio and literature flags.
+        Mean period, magnitude, amplitude, axis ratio, category and
+        literature flags.
     """
     table = catalogue.copy()
     table["provid"] = table["provid"].astype(str)
-    fast = set(table.loc[table["p_rot_h"] < FAST_ROTATOR_H, "provid"])
+    table["p_rot_h"] = pd.to_numeric(table["p_rot_h"], errors="coerce")
+    table["D_km"] = pd.to_numeric(table["D_km"], errors="coerce")
+    table["H_V"] = pd.to_numeric(table["H_V"], errors="coerce")
     vavilov = set(vavilov_period_pairs(table)["provid"].astype(str))
     rows = []
-    for provid, group in table[table["provid"].isin(fast)].groupby("provid", sort=False):
+    for provid, group in table.groupby("provid", sort=False):
+        finite = group[np.isfinite(group["p_rot_h"]) & np.isfinite(group["D_km"])]
+        if finite.empty:
+            continue
+        shortest = finite.loc[finite["p_rot_h"].idxmin()]
+        cohesion = float(
+            required_cohesion_pa(float(shortest["D_km"]), float(shortest["p_rot_h"]))
+        )
+        if not np.isfinite(cohesion) or cohesion <= HPA_COHESION:
+            continue
         greenstreet = bool(np.isfinite(group["g2026_period_lsm_hr"]).any())
         in_vavilov = provid in vavilov
+        if cohesion > TEN_KPA_COHESION:
+            category = "UFR"
+        elif cohesion > KPA_COHESION:
+            category = "SFR"
+        else:
+            category = "FR"
+        tax = str(group["taxonomy_size"].dropna().astype(str).iloc[0]) if group["taxonomy_size"].notna().any() else ""
+        source = str(group["taxonomy_source"].dropna().astype(str).iloc[0]) if group["taxonomy_source"].notna().any() else ""
         rows.append(
             {
                 "provid": provid,
+                "category": category,
+                "cohesion_pa": cohesion,
                 "p_min": float(group["p_rot_h"].mean()) * 60.0,
-                "h_r": float(group["H_r"].mean()),
+                "h_v": float(group["H_V"].mean()),
                 "amp": float(group["amp"].mean()),
                 "b_over_a": float(group["b_over_a"].mean()),
+                "taxonomy": tax if tax not in ("", "nan", "None") else "--",
+                "source": source if source not in ("", "nan", "None", "none") else "--",
                 "greenstreet": greenstreet,
                 "vavilov": in_vavilov,
                 "literature": greenstreet or in_vavilov,
             }
         )
-    rows.sort(key=lambda row: (not row["literature"], row["p_min"], row["provid"]))
+    rows.sort(key=lambda row: (row["p_min"], row["provid"]))
     return rows
 
 
-def fast_rotator_cells(row):
+def taxonomy_source_cell(source, latex=False):
+    """Source label of the taxonomic class.
+
+    Parameters
+    ----------
+    source : str
+        taxonomy_source, or a dash when no class was assigned.
+    latex : bool
+        Write the LaTeX form used in the paper table.
+
+    Returns
+    -------
+    str
+    """
+    if source == "classy":
+        return r"\texttt{classy}" if latex else "classy"
+    if source == "colors":
+        return "MVROC colors"
+    return source
+
+
+def fast_rotator_cells(row, latex=False):
     """Formatted cells of one fast-rotator row.
 
     Parameters
     ----------
     row : dict
         One item of fast_rotator_rows().
+    latex : bool
+        Write LaTeX source labels.
 
     Returns
     -------
     list of str
     """
-    if np.isfinite(row["h_r"]):
-        h_text = f"{row['h_r']:.2f}"
-        small, large = diameter_range_m(row["h_r"])
+    if np.isfinite(row["h_v"]):
+        h_text = f"{row['h_v']:.2f}"
+        small, large = diameter_range_m(row["h_v"])
         d_text = f"{small}--{large}"
     else:
         h_text = "--"
@@ -1047,17 +2001,24 @@ def fast_rotator_cells(row):
         ba_text,
         "--",
         lit_text,
+        row["taxonomy"],
+        taxonomy_source_cell(row["source"], latex=latex),
+        row["category"],
     ]
 
 
 def fast_rotator_table(catalogue):
     """LaTeX body of the fast-rotator table.
 
-    One row per asteroid with at least one solution shorter than 1 h.
-    Period, H_r, amplitude and b/a are means over the solutions of that
-    asteroid. Asteroids with a Greenstreet or Vavilov period are listed
-    first. Literature [1] is Greenstreet et al. (2026) and [2] is
-    Vavilov et al. (2026). Q is left as a dash.
+    One row per asteroid whose shortest period and nominal diameter
+    require more than 1 hPa, at a density of 1.5 g/cm3. The body is
+    a longtable fragment, so the table can continue on the next page.
+    Period, H_V, amplitude and b/a are means over the solutions of
+    that asteroid. Rows are ordered by increasing mean period. FR
+    means at most 1 kPa, SFR means more than 1 kPa and at most
+    10 kPa, and UFR means more than 10 kPa. Literature [1] is
+    Greenstreet et al. (2026) and [2] is Vavilov et al. (2026).
+    Q is left as a dash.
 
     Parameters
     ----------
@@ -1069,14 +2030,81 @@ def fast_rotator_table(catalogue):
     str
         Table body, from \\begin{tabular*} through \\end{tabular*}.
     """
+    header = (
+        r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_V\rangle$ & "
+        r"$D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle b/a\rangle$ & $Q$ & "
+        r"Literature & Tax. & Source & Cat. \\"
+    )
+    caption = (
+        r"MIC asteroids whose shortest period and nominal diameter require a "
+        r"cohesion larger than $1$~hPa. The cohesion is computed with a density "
+        r"of $1.5\,\mathrm{g\,cm^{-3}}$. The rows are ordered by increasing period. "
+        r"$\langle P_{\mathrm{rot}}\rangle$ is the rotation period in minutes; when "
+        r"an asteroid has more than one solution, it is the mean of those periods. "
+        r"$\langle H_V\rangle$ is the mean absolute magnitude in the $V$ band. The "
+        r"diameter is $D = 1.329\times 10^{6}\,\mathrm{m}\,10^{-\langle H_V\rangle/5}"
+        r"/\sqrt{p_V}$, with the geometric albedo $p_V$ taken from 0.25 to 0.05; "
+        r"the smaller diameter assumes the higher albedo. $\langle\Delta m\rangle$ "
+        r"is the peak-to-peak range of the fitted light curve, and $\langle b/a\rangle$ "
+        r"is the axis ratio of the equator-on ellipsoid; both are means over the "
+        r"solutions of the asteroid. $Q$ is the quality of the period and is not yet "
+        r"assigned. Literature: [1] \citet{Greenstreet_2026}; [2] "
+        r"\citet{vavilov2026discovery}. Tax. is the taxonomic class stored for the "
+        r"size estimate, and Source is MVROC colors or \texttt{classy}. Cat. is "
+        r"FR when the required cohesion is at most $1$~kPa, SFR when it is larger "
+        r"and at most $10$~kPa, and UFR when it is larger than $10$~kPa. A dash "
+        r"means that the quantity is not available, or that the asteroid has no "
+        r"period in the literature sources."
+    )
     lines = [
-        r"\begin{tabular*}{\tblwidth}{@{}LCCCCCCR@{}}",
+        r"\begingroup",
+        r"\scriptsize",
+        r"\setlength{\LTcapwidth}{\linewidth}",
+        r"\setlength{\tabcolsep}{3pt}",
+        r"\begin{longtable}{@{}lcccccccccc@{}}",
+        r"\caption{" + caption + r"}",
+        r"\label{tab:fastrot}\\",
         r"\toprule",
-        r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_r\rangle$ & $D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle b/a\rangle$ & $Q$ & Literature \\",
+        header,
         r"\midrule",
+        r"\endfirsthead",
+        r"\multicolumn{11}{l}{Table~\ref{tab:fastrot} continued} \\",
+        r"\toprule",
+        header,
+        r"\midrule",
+        r"\endhead",
+        r"\bottomrule",
+        r"\endfoot",
     ]
     for row in fast_rotator_rows(catalogue):
-        lines.append(" & ".join(fast_rotator_cells(row)) + r" \\")
+        lines.append(" & ".join(fast_rotator_cells(row, latex=True)) + r" \\")
+    lines.extend([r"\end{longtable}", r"\endgroup"])
+    return "\n".join(lines) + "\n"
+
+
+def fast_rotator_table_part(catalogue, start, stop):
+    """One page of the cohesion table.
+
+    Parameters
+    ----------
+    catalogue : pandas.DataFrame
+        mvroc.csv rows.
+    start, stop : int
+        Slice of fast_rotator_rows(), stop excluded.
+
+    Returns
+    -------
+    str
+        Table body for that slice.
+    """
+    lines = [
+        r"\begin{tabular*}{\tblwidth}{@{}LCCCCCCRC@{}}",
+        r"\toprule",
+        r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_r\rangle$ & $D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle b/a\rangle$ & $Q$ & Literature & Cat. \\",
+        r"\midrule",
+    ]
+    for row in fast_rotator_rows(catalogue)[start:stop]:
+        lines.append(" & ".join(fast_rotator_cells(row, latex=True)) + r" \\")
     lines.extend([r"\bottomrule", r"\end{tabular*}"])
     return "\n".join(lines) + "\n"
 
@@ -1096,8 +2124,8 @@ def fast_rotator_markdown(catalogue):
     lines = [
         "# Fast rotators",
         "",
-        "| Asteroid | ⟨P_rot⟩ (min) | ⟨H_r⟩ | D (m) | ⟨Δm⟩ (mag) | ⟨b/a⟩ | Q | Literature |",
-        "|---|---:|---:|---:|---:|---:|---|---|",
+        "| Asteroid | ⟨P_rot⟩ (min) | ⟨H_V⟩ | D (m) | ⟨Δm⟩ (mag) | ⟨b/a⟩ | Q | Literature | Tax. | Source | Cat. |",
+        "|---|---:|---:|---:|---:|---:|---|---|---|---|---|",
     ]
     for row in fast_rotator_rows(catalogue):
         lines.append("| " + " | ".join(fast_rotator_cells(row)) + " |")
@@ -1642,9 +2670,18 @@ def mvroc_products():
     ../products/reports/tab_pipeline.tex, ../products/reports/pipeline.md
         Reduction counts, in LaTeX and in markdown.
     ../products/reports/tab_fastrotators.tex, ../products/reports/fastrotators.md
-        Fast-rotator table, in LaTeX and in markdown.
+        Asteroids that require more than 1 hPa, in LaTeX and in markdown.
     ../products/gallery/mvroc_vs_literature_periods.png
         Catalogue periods against Greenstreet et al., Vavilov et al. and SBDB.
+    ../products/gallery/mic_taxonomies.png
+        Taxonomy plane of the MIC asteroids with one letter class.
+    ../products/gallery/period_vs_diameter.png
+        Rotation period against estimated diameter, with the cohesion
+        curves of Vavilov et al. (2026). Markers distinguish normal
+        rotators, rapid rotators, fast rotators, super fast rotators
+        and ultra fast rotators, at a density of 1.5 g/cm3. Fast,
+        super fast and ultra fast rotators carry the diameter error,
+        and each solution is drawn separately.
     ../products/figures/folding_figures/
         Public copy of the folding figures.
     ../products/figures/solution_figures/
@@ -1705,6 +2742,18 @@ def mvroc_products():
     catalogue = pd.read_csv(MVROC_CSV)
     literature_figure = literature_periods_plot(catalogue)
     print(f"Literature periods: {literature_figure}")
+
+    # --> Taxonomy overview and period against estimated diameter.
+    taxonomies = pd.read_csv(TAXONOMIES_CSV)
+    taxonomy_figure = taxonomy_overview_plot(taxonomies)
+    print(f"Taxonomies: {taxonomy_figure}")
+    print(f"Paper taxonomy: {copy_paper_figure(taxonomy_figure, PAPER_TAXONOMY_PNG)}")
+    diameter_figure = period_diameter_plot(catalogue)
+    print(f"Period and diameter: {diameter_figure}")
+    print(
+        "Paper period-diameter: "
+        + copy_paper_figure(diameter_figure, PAPER_PERIOD_DIAMETER_PNG)
+    )
 
     # --> Public copies of the figures used for classification.
     n_folding = copy_figure_dir(FOLDING_FIGURES, PUBLIC_FOLDING_FIGURES)

@@ -5,7 +5,7 @@ Stage: shapefits
 Upstream: taxonomies (outputs/taxonomies/taxonomies.csv),
 solutions (outputs/solutions/solutions.csv) and photometry
 (mois, states, crossmatches)
-Downstream: mvroc
+Downstream: sizes
 
 Usage (always from the pipeline/ directory):
 
@@ -1201,7 +1201,7 @@ def mvroc_shapefits():
 
     Stage: shapefits
     Upstream: taxonomies, solutions
-    Downstream: mvroc
+    Downstream: sizes
 
     Command-line
     ------------

@@ -3,7 +3,7 @@
 How to write a stage driver under `pipeline/`. Global variables and helpers of the pipeline: `mvroc_common.py` . Reference implementations:
 `crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`, `legacy.py`,
 `periodograms.py`, `foldings.py`, `mics_OI.py`, `solutions.py`, `taxonomies.py`,
-`shapefits.py`, `mvroc.py`, `products.py`.
+`shapefits.py`, `sizes.py`, `mvroc.py`, `products.py`.
 
 ---
 
@@ -47,6 +47,7 @@ pipeline/                       # cwd for every driver
     solutions/
     taxonomies/
     shapefits/
+    sizes/
     mvroc/
     products/
   mvroc_common.py
@@ -64,6 +65,7 @@ pipeline/                       # cwd for every driver
   solutions.py
   taxonomies.py
   shapefits.py
+  sizes.py
   PATTERN.md
 ```
 
@@ -193,10 +195,11 @@ file named `photometry.*`.
 | 8 | `foldings` | `outputs/periodograms/periodograms.csv` + photometry | `outputs/foldings/foldings.csv`, `foldings_figures/*_folding.webp`, `foldings_data/*_P*_folding.csv`, `foldings.log` |
 | 9 | `mics` | `outputs/foldings/foldings_figures/.gallapp_multi`, `outputs/foldings/foldings.csv`, `outputs/periodograms/periodograms.csv` | `outputs/mics/mics.csv`, `mics.log` |
 | 10 | `solutions` | `outputs/mics/mics.csv`, `outputs/orbits/orbits.csv` + photometry | `outputs/solutions/solutions.csv`, `solutions_figures/*_S*_solution.webp`, `solutions_data/*_S*_folding.csv`, `solutions.log` |
-| 11 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `taxonomies_figures/*_taxonomy.webp`, `taxonomies_figures/taxonomies_overview.webp`, `taxonomies.log` |
+| 11 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `taxonomies_figures/*_taxonomy.webp`, `taxonomies.log` |
 | 12 | `shapefits` | `outputs/taxonomies/taxonomies.csv`, `outputs/solutions/solutions.csv` + photometry | `outputs/shapefits/shapefits.csv`, `shapefits_figures/*_S*_shapefits.webp`, `shapefits.log` |
-| 13 | `mvroc` | `outputs/solutions/solutions.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/shapefits/shapefits.csv`, `outputs/mics/mics.csv`, `outputs/periodograms/periodograms.csv`, `outputs/orbits/orbits.csv`, `outputs/classification/classification.csv`, `outputs/crossmatches/crossmatches.csv`, `outputs/legacy/legacy.csv`, photometry | `outputs/mvroc/mvroc.csv`, `mvroc.log` |
-| 14 | `products` | `outputs/mvroc/mvroc.csv`, `outputs/classification/classification.csv`, `outputs/orbits/orbits.csv`, `outputs/mois/mois.parquet`, `outputs/mics/mics.csv`, `outputs/foldings/foldings_figures/`, `outputs/solutions/solutions_figures/` | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png`, `../products/reports/tab_pipeline.tex`, `../products/reports/pipeline.md`, `../products/reports/tab_fastrotators.tex`, `../products/reports/fastrotators.md`, `../products/figures/folding_figures/`, `../products/figures/solution_figures/`, `../products/releases/mvroc_YYYYMMDD.csv`, `../products/mvroc_latest.csv`, `../products/mvroc_quickstart.ipynb`, `outputs/products/products.log` |
+| 13 | `sizes` | `outputs/shapefits/shapefits.csv`, `outputs/taxonomies/taxonomies.csv`, `inputs/taxclass-albedos.csv` + photometry | `outputs/sizes/sizes.csv`, `sizes.log` |
+| 14 | `mvroc` | `outputs/solutions/solutions.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/shapefits/shapefits.csv`, `outputs/sizes/sizes.csv`, `outputs/mics/mics.csv`, `outputs/periodograms/periodograms.csv`, `outputs/orbits/orbits.csv`, `outputs/classification/classification.csv`, `outputs/crossmatches/crossmatches.csv`, `outputs/legacy/legacy.csv`, photometry | `outputs/mvroc/mvroc.csv`, `mvroc.log` |
+| 15 | `products` | `outputs/mvroc/mvroc.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/classification/classification.csv`, `outputs/orbits/orbits.csv`, `outputs/mois/mois.parquet`, `outputs/mics/mics.csv`, `outputs/foldings/foldings_figures/`, `outputs/solutions/solutions_figures/` | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png`, `../products/reports/tab_pipeline.tex`, `../products/reports/pipeline.md`, `../products/reports/tab_fastrotators.tex`, `../products/reports/fastrotators.md`, `../products/figures/folding_figures/`, `../products/figures/solution_figures/`, `../products/releases/mvroc_YYYYMMDD.csv`, `../products/mvroc_latest.csv`, `../products/mvroc_quickstart.ipynb`, `outputs/products/products.log` |
 
 `crossmatches`, `orbits`, `classification`, `states`, `mois`, `legacy` and `mics` have drivers.
 Column schemas still apply (Appendix A).
@@ -331,7 +334,6 @@ and writes:
 
 - `outputs/taxonomies/taxonomies.csv` (one row per solution)
 - `outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp`
-- `outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp` (with `all`)
 - `outputs/taxonomies/taxonomies.log`
 
 **`shapefits.py`** reads:
@@ -349,6 +351,18 @@ and writes:
 - `outputs/shapefits/shapefits_figures/<provid>_S<solution_id>_shapefits.webp`
 - `outputs/shapefits/shapefits.log`
 
+**`sizes.py`** reads:
+
+- `outputs/shapefits/shapefits.csv`
+- `outputs/taxonomies/taxonomies.csv`
+- `inputs/taxclass-albedos.csv`
+- photometry via `mv.load_moi_photometry()`
+
+and writes:
+
+- `outputs/sizes/sizes.csv` (one row per MIC asteroid)
+- `outputs/sizes/sizes.log`
+
 **`mvroc.py`** joins the solution catalogue and writes:
 
 - `outputs/mvroc/mvroc.csv` (one row per solution; rewritten on every run)
@@ -359,6 +373,8 @@ classification figures and writes the public products:
 
 - `../products/gallery/orbital_distribution.png` (all, MOI and MIC class histograms)
 - `../products/gallery/mvroc_vs_literature_periods.png` (catalogue periods against Greenstreet et al., Vavilov et al. and SBDB)
+- `../products/gallery/mic_taxonomies.png` (taxonomy plane of the MIC asteroids with one letter class)
+- `../products/gallery/period_vs_diameter.png` (rotation period against estimated diameter, with the cohesion curves of Vavilov et al. 2026)
 - `../products/reports/tab_pipeline.tex` and `../products/reports/pipeline.md` (reduction counts)
 - `../products/reports/tab_fastrotators.tex` and `../products/reports/fastrotators.md` (fast-rotator table)
 - `../products/figures/folding_figures/` (copy of `outputs/foldings/foldings_figures/`)
@@ -471,8 +487,8 @@ Figure stems:
 | periodograms | `outputs/periodograms/periodograms_figures/<provid>_periodogram.webp` |
 | foldings | `outputs/foldings/foldings_figures/<provid>_folding.webp` |
 | solutions | `outputs/solutions/solutions_figures/<provid>_S<solution_id>_solution.webp` |
-| taxonomies | `outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp`, `outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp` |
-| products | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png` |
+| taxonomies | `outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp` |
+| products | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png`, `../products/gallery/mic_taxonomies.png`, `../products/gallery/period_vs_diameter.png` |
 
 ---
 
@@ -1199,7 +1215,6 @@ values.
 Also written under `outputs/taxonomies/`:
 
 - `taxonomies_figures/<provid>_taxonomy.webp` — taxonomy plane + reflectance fit per solution
-- `taxonomies_figures/taxonomies_overview.webp` — classified solutions of the catalogue (`all`)
 - `taxonomies.log` — mirrored stdout
 
 ---
@@ -1241,7 +1256,36 @@ Also written under `outputs/shapefits/`:
 
 ---
 
-### A.14 `outputs/mvroc/mvroc.csv`
+### A.14 `outputs/sizes/sizes.csv`
+
+Size estimate of every MIC asteroid, written by `sizes.py` after
+`shapefits.py`. **One row per asteroid.** The procedure follows
+Vavilov et al. (2026). `H_V` is the weighted mean of the band absolute
+magnitudes converted to V. The albedo comes from the colour class, or
+from `classy` when the asteroid has no taxonomic class, using
+`inputs/taxclass-albedos.csv`. When no albedo can be estimated, `p_V`
+lies between the extreme percentiles of that table.
+
+| Column | Meaning |
+|--------|---------|
+| `provid` | Asteroid name |
+| `H_V`, `H_V_err` | Absolute magnitude in V and its error |
+| `n_H`, `bands_HV` | Measurements and bands used for `H_V` |
+| `taxonomy_size` | Class used for the albedo, from the colours or from `classy` |
+| `p_taxonomy` | Probability of that class |
+| `taxonomy_source` | `colors`, `classy` or `none` |
+| `albedo_source` | `colors`, `classy` or `range` |
+| `classes_albedo` | Classes combined by the 90 percent rule |
+| `p_V`, `p_V_min`, `p_V_max` | Geometric albedo and its bounds |
+| `D_km`, `D_km_min`, `D_km_max` | Diameter in km and its range |
+
+Also written under `outputs/sizes/`:
+
+- `sizes.log` — mirrored stdout
+
+---
+
+### A.15 `outputs/mvroc/mvroc.csv`
 
 Catalogue join written by `mvroc.py`. **One row per solution** of
 `solutions.csv`. Object fields are repeated on every solution of the same
@@ -1263,6 +1307,7 @@ asteroid. `mvroc.csv` is rewritten on every run.
 | solution columns | Every `solutions.csv` column except `provid` and `solution_id`, including fold metrics, solution band counts and colors |
 | taxonomy columns | Every `taxonomies.csv` column except `provid` and `solution_id` |
 | shape-fit columns | Every `shapefits.csv` column except `provid`, `solution_id` and `p_rot_h` |
+| size columns | Every `sizes.csv` column except `provid` |
 | `sbdb_H`, `sbdb_G`, `sbdb_diameter`, `sbdb_extent`, `sbdb_GM`, `sbdb_density`, `sbdb_rot_per`, `sbdb_pole`, `sbdb_albedo`, `sbdb_BV`, `sbdb_UB`, `sbdb_IR`, `sbdb_spec_T`, `sbdb_spec_B` | SBDB physical properties of the asteroid |
 | `g2026_period_lsm_hr`, `g2026_period_fourier_hr`, `g2026_axial_elongation` | Greenstreet et al. (2026) period and axial elongation |
 
@@ -1272,7 +1317,7 @@ Also written under `outputs/mvroc/`:
 
 ---
 
-### A.15 Public products (`../products/`)
+### A.16 Public products (`../products/`)
 
 Written by `products.py all`, the last stage. Paths are relative to the
 repository root.
@@ -1281,6 +1326,8 @@ repository root.
 |------|---------|
 | `products/gallery/orbital_distribution.png` | Orbital classes of all objects, the MOI and the MIC |
 | `products/gallery/mvroc_vs_literature_periods.png` | Catalogue periods against Greenstreet et al., Vavilov et al. and SBDB |
+| `products/gallery/mic_taxonomies.png` | Taxonomy plane of the MIC asteroids with one letter class |
+| `products/gallery/period_vs_diameter.png` | Rotation period against estimated diameter, with the cohesion curves of Vavilov et al. (2026) |
 | `products/reports/tab_pipeline.tex` | LaTeX macros of the reduction counts |
 | `products/reports/pipeline.md` | Markdown version of `tab_pipeline.tex` |
 | `products/reports/tab_fastrotators.tex` | Body of the fast-rotator table, from `\begin{tabular*}` to `\end{tabular*}` |

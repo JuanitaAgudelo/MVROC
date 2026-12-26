@@ -129,7 +129,7 @@ inputs
   → crossmatches → orbits → classification → states → mois
   → legacy
   → periodograms → foldings → mics → solutions → taxonomies
-  → shapefits → mvroc → products
+  → shapefits → sizes → mvroc → products
 ```
 
 | Order | Stage | Driver today | Number objects | CPU time | Files | Notes |
@@ -146,14 +146,17 @@ inputs
 | 10 | `solutions` | `solutions.py` | 739 | 4.5 min (365 ms/object) | 1,155 files, 77.4 MB, 68.6 kB/file | needs `mics.csv` |
 | 11 | `taxonomies` | `taxonomies.py` | 739 | 1.6 min (130 ms/object) | 195 files, 14.3 MB, 74.8 kB/file | needs `solutions.csv` (colors g-r, r-i, i-z) |
 | 12 | `shapefits` | `shapefits.py` | 739 | 20.5 min (1,664 ms/object) | 1,150 files, 105.6 MB, 94.0 kB/file | after `taxonomies`; contact-binary and ellipsoid fits of each retained solution; needs `solutions.csv` and photometry |
-| 13 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
-| 14 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
+| 13 | `sizes` | `sizes.py` | 1,036 | 2.0 min (116 ms/object) | 2 files, 450 kB, 225 kB/file | after `shapefits`; H_V, albedo and diameter of each MIC asteroid, following Vavilov et al. (2026); needs `shapefits.csv`, `taxonomies.csv`, photometry and `inputs/taxclass-albedos.csv` |
+| 14 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
+| 15 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
 
 Number of objects and CPU time are for the data available in November 2026.
 The times come from the stage logs in `outputs/`. Classification was timed
 on 23 December 2026 with the same 300,992-object `orbits.csv`. The `mvroc`
 catalogue was timed the same day. Shapefits was timed on
 24 December 2026 with 4 workers; 20.5 min is the wall time of that run.
+Sizes was timed on 26 December 2026 on 1,036 MIC asteroids; 2.0 min is the
+wall time of that run.
 Foldings is 59.3 min for the figures and `foldings.csv`, plus 12.1 min for
 the panel-data run of 26 December 2026. Periodograms come from
 `code/figures/figures_mvroc_moi/processing.log`: the 18 November 2026 run used
@@ -253,6 +256,7 @@ python mics_OI.py all
 python solutions.py all
 python taxonomies.py all
 python shapefits.py all quiet nproc=4
+python sizes.py all
 python mvroc.py all
 python products.py all
 ```
@@ -286,6 +290,7 @@ outputs/taxonomies/taxonomies.csv
 outputs/taxonomies/taxonomies_figures/1972_TC2_taxonomy.webp
 outputs/shapefits/shapefits.csv
 outputs/shapefits/shapefits_figures/1981_US22_S1_shapefits.webp
+outputs/sizes/sizes.csv
 ```
 
 `solutions.py` reads retained periods from `outputs/mics/mics.csv` (not from
@@ -304,12 +309,32 @@ already in `shapefits.csv`, and replaces its rows and figures.
 Until `solutions.py` has run over the whole catalogue, complete that file with
 simulated rows: `python ../code/pipeline-dev/simulate_solutions.py`.
 
+`sizes.py` runs after `shapefits.py`. It estimates the diameter of each MIC
+asteroid with the procedure of Vavilov et al. (2026). The absolute magnitude
+`H_V` is the weighted mean of the band absolute magnitudes of that asteroid,
+converted to V with the solar colours. The geometric albedo comes from the
+colour class when the asteroid has one, using `inputs/taxclass-albedos.csv`
+and the 90 percent rule of Vavilov et al. (2026). An asteroid without a
+taxonomic class is classified with `classy` in the Mahlke taxonomy, and the
+albedo is taken from that class. When no albedo can be estimated, the albedo
+is placed between the smallest 16th percentile and the largest 84th
+percentile of the class table, and the diameter is computed across that
+interval. The diameter is `D = 1329 km * 10**(-H_V/5) / sqrt(p_V)`. The
+smaller end of the range uses the upper albedo and `H_V` plus its error.
+The larger end uses the lower albedo and `H_V` minus its error.
+`sizes.py` writes `outputs/sizes/sizes.csv`, one row per MIC asteroid.
+`python sizes.py all quiet` prints only the asteroid name and the elapsed
+line. `python sizes.py "1981 US22" force` repeats that asteroid and replaces
+its row. The albedo table is built by `python3 .bin/taxclass_albedos.py`
+from `inputs/ssoBFT-latest_Asteroid.parquet`.
+
 `mvroc.py` writes `outputs/mvroc/mvroc.csv`, one row per
 solution. The row repeats the object identifiers, the observation summary
 (`n_obs`, first and last epoch, band counts and mean `H`), the orbit, the
 orbital class, the MIC and periodogram context, every column of
 `solutions.csv`, every column of `taxonomies.csv`, every shape-fit column of
-`shapefits.csv`, and the literature columns `sbdb_*` and `g2026_*` from
+`shapefits.csv`, every size column of `sizes.csv`, and the literature
+columns `sbdb_*` and `g2026_*` from
 `outputs/legacy/legacy.csv`. `mvroc.csv` is rewritten
 on every run. The catalogue stage writes only that table and `mvroc.log`.
 The shared pipeline helpers live in `mvroc_common.py`.
@@ -318,7 +343,20 @@ The shared pipeline helpers live in `mvroc_common.py`.
 It writes `../products/gallery/orbital_distribution.png`, the orbital-class
 histograms of all objects, the MOI and the MIC, and
 `../products/gallery/mvroc_vs_literature_periods.png`, the catalogue
-periods against Greenstreet et al., Vavilov et al. and SBDB. It writes the LaTeX reports
+periods against Greenstreet et al., Vavilov et al. and SBDB. It writes
+`../products/gallery/mic_taxonomies.png`, the taxonomy plane of the MIC
+asteroids that keep one letter class, without the indeterminate and
+unclassified solutions, and
+`../products/gallery/period_vs_diameter.png`, the rotation period against
+the estimated diameter, with the cohesion curves of Vavilov et al. (2026).
+The cohesion curves and the rotator classes use a density of 1.5 g/cm3.
+Normal rotators are small squares. Rapid rotators, shorter than 2.2 h and
+requiring more than 1 hPa, are pentagons of the same size. Fast rotators are
+triangles. Super fast rotators, which require more than 1 kPa and at most
+10 kPa, are diamonds, and ultra fast rotators, which require more than 10 kPa,
+are stars. Those three classes carry the diameter error, and each solution is
+drawn separately. Points are coloured by the taxonomic class stored for the
+size estimate. It writes the LaTeX reports
 `../products/reports/tab_pipeline.tex` and
 `../products/reports/tab_fastrotators.tex`, and the markdown versions
 `../products/reports/pipeline.md` and

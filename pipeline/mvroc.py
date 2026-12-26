@@ -3,7 +3,7 @@
 
 Stage: mvroc
 Upstream: outputs/solutions/solutions.csv, outputs/taxonomies/taxonomies.csv,
-outputs/shapefits/shapefits.csv,
+outputs/shapefits/shapefits.csv, outputs/sizes/sizes.csv,
 outputs/mics/mics.csv, outputs/periodograms/periodograms.csv,
 outputs/orbits/orbits.csv, outputs/classification/classification.csv,
 outputs/crossmatches/crossmatches.csv, outputs/legacy/legacy.csv,
@@ -20,9 +20,9 @@ Usage (always from the pipeline/ directory):
 One row per retained rotation solution. Object fields are repeated on every
 solution of that asteroid: identifiers, observation summary, mean absolute
 magnitude in each band, the orbit used, and the orbital class. The row then
-carries the photometric solution, the taxonomic result and the shape fits.
-Literature
-properties of the same asteroid are stored as sbdb_* and g2026_*.
+carries the photometric solution, the taxonomic result, the shape fits and
+the size estimate. Literature properties of the same asteroid are stored
+as sbdb_* and g2026_*.
 mvroc.csv is rewritten on every run. The catalogue stage writes only that
 table and its log. Public reports, LaTeX tables and gallery figures are
 written by products.py.
@@ -39,6 +39,7 @@ import classification as cl
 import legacy as lg
 import mvroc_common as mv
 import shapefits as sf
+import sizes as sz
 import solutions as so
 import taxonomies as tx
 
@@ -51,6 +52,7 @@ LOG_FILE = f"{OUT_DIR}/mvroc.log"
 SOLUTIONS_CSV = mv.SOLUTIONS_CSV
 TAXONOMIES_CSV = "outputs/taxonomies/taxonomies.csv"
 SHAPEFITS_CSV = "outputs/shapefits/shapefits.csv"
+SIZES_CSV = "outputs/sizes/sizes.csv"
 MICS_CSV = mv.MICS_CSV
 PERIODOGRAMS_CSV = "outputs/periodograms/periodograms.csv"
 ORBITS_CSV = mv.ORBITS_CSV
@@ -77,6 +79,7 @@ SHAPE_COLUMNS = [
     col for col in sf.RESULTS_COLUMNS
     if col not in ("provid", "solution_id", "p_rot_h")
 ]
+SIZE_COLUMNS = [col for col in sz.RESULTS_COLUMNS if col != "provid"]
 
 RESULTS_COLUMNS = [
     "provid",
@@ -101,12 +104,13 @@ RESULTS_COLUMNS = [
     "votes_dem",
     "n_series_dem",
     "bands_dem",
-] + SOLUTION_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + LEGACY_COLUMNS
+] + SOLUTION_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + LEGACY_COLUMNS
 
 UPSTREAM_FILES = [
     SOLUTIONS_CSV,
     TAXONOMIES_CSV,
     SHAPEFITS_CSV,
+    SIZES_CSV,
     MICS_CSV,
     PERIODOGRAMS_CSV,
     ORBITS_CSV,
@@ -352,9 +356,11 @@ def catalogue_rows(objects, provids=None):
     solutions = pd.read_csv(SOLUTIONS_CSV)
     taxonomies = pd.read_csv(TAXONOMIES_CSV)
     shapefits = pd.read_csv(SHAPEFITS_CSV)
+    sizes = pd.read_csv(SIZES_CSV)
     solutions["provid"] = solutions["provid"].astype(str)
     taxonomies["provid"] = taxonomies["provid"].astype(str)
     shapefits["provid"] = shapefits["provid"].astype(str)
+    sizes["provid"] = sizes["provid"].astype(str)
     if provids is not None:
         solutions = solutions[solutions["provid"].isin(provids)]
 
@@ -369,6 +375,7 @@ def catalogue_rows(objects, provids=None):
         on=["provid", "solution_id"],
         how="left",
     )
+    catalogue = catalogue.merge(sizes, on="provid", how="left")
     missing = [col for col in RESULTS_COLUMNS if col not in catalogue.columns]
     if missing:
         raise SystemExit(f"Catalogue is missing columns: {missing}")
@@ -493,8 +500,8 @@ def mvroc_mvroc():
 
     Must be launched from the pipeline/ directory.
     Stage: mvroc
-    Upstream: solutions, taxonomies, shapefits, mics, periodograms, orbits,
-    classification, crossmatches, legacy and MOI photometry
+    Upstream: solutions, taxonomies, shapefits, sizes, mics, periodograms,
+    orbits, classification, crossmatches, legacy and MOI photometry
     Downstream: products
 
     Command-line
@@ -521,6 +528,8 @@ def mvroc_mvroc():
         Taxonomic result of each solution.
     outputs/shapefits/shapefits.csv
         Contact-binary and ellipsoid fit of each solution.
+    outputs/sizes/sizes.csv
+        H_V, albedo and diameter of each MIC asteroid.
     outputs/mics/mics.csv, outputs/periodograms/periodograms.csv
         MIC selection and democratic period search.
     outputs/orbits/orbits.csv, outputs/classification/classification.csv

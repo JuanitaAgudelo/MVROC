@@ -23,11 +23,12 @@ STAGE_DIRS = \
 	outputs/taxonomies/taxonomies_figures \
 	outputs/shapefits \
 	outputs/shapefits/shapefits_figures \
+	outputs/sizes \
 	outputs/mvroc \
 	outputs/products
 
 # Stage names accepted by cleanstep (outputs/<STEP>).
-STAGES = crossmatches orbits classification states mois legacy periodograms foldings mics solutions taxonomies shapefits mvroc products
+STAGES = crossmatches orbits classification states mois legacy periodograms foldings mics solutions taxonomies shapefits sizes mvroc products
 
 help:
 	@echo "MVROC pipeline"

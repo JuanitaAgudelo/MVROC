@@ -24,7 +24,7 @@ The catalogue table has 1,605 rows, one per rotation solution, covering the 1,03
 
 ## Sample
 
-The current release contains 1,605 solutions of 1,036 asteroids and 161 columns. The measurements run from 2025-04-22 to 2026-04-10. Each asteroid has between 100 and 769 measurements (median 326). The sample contains 334,262 measurements in all. 583 asteroids are numbered. An orbit and a rotation period are filled for every asteroid. `H_r` is filled for 1,036 asteroids. `g-r` is filled for 1,603 solutions. A taxonomic class other than `no data` is filled for 343 solutions.
+The current release contains 1,605 solutions of 1,036 asteroids and 176 columns. The measurements run from 2025-04-22 to 2026-04-10. Each asteroid has between 100 and 769 measurements (median 326). The sample contains 334,262 measurements in all. 583 asteroids are numbered. An orbit and a rotation period are filled for every asteroid. `H_r` is filled for 1,036 asteroids. `g-r` is filled for 1,603 solutions. A taxonomic class other than `no data` is filled for 343 solutions.
 
 The mean in each band is the average number of measurements among asteroids with at least one measurement in that band. The last row is the mean of `n_obs`.
 

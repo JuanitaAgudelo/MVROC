@@ -5,6 +5,7 @@ Fetches:
 
 * obs_sbn_X05_full.parquet (Asteroid Institute / B612 public bucket)
 * mpcorb_extended.dat.gz (Minor Planet Center)
+* ssoBFT-latest_Asteroid.parquet (SsODNet, latest asteroid table)
 * SPICE kernels from Google Drive mvroc-pipeline-data/inputs/kernels/
 
 Skips any destination that already exists locally as a non-empty file
@@ -40,6 +41,10 @@ FILES = [
             "https://minorplanetcenter.net/Extended_Files/"
             "mpcorb_extended.dat.gz"
         ),
+    },
+    {
+        "local": "inputs/ssoBFT-latest_Asteroid.parquet",
+        "url": "https://ssp.imcce.fr/data/ssoBFT-latest_Asteroid.parquet",
     },
 ]
 

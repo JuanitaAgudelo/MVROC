@@ -173,6 +173,25 @@ Each solution is fitted twice on the color-corrected fold. The contact-binary mo
 | `m_ab` | mag | Magnitude of the ellipsoid when the `a-b` face points to the observer. |
 | `p_rot_ell_h` | h | Rotation period fitted by the ellipsoid model. |
 
+### Size
+
+These values belong to the asteroid and are repeated on every solution. The estimate follows Vavilov et al. (2026). `H_V` is the weighted mean of the band absolute magnitudes converted to V. `p_V` comes from the taxonomic class and `inputs/taxclass-albedos.csv`. An asteroid without a taxonomic class is classified with `classy`. When no albedo can be estimated, `albedo_source` is `range` and the diameter is computed between the extreme albedos of the class table. `D_km = 1329 * 10**(-H_V/5) / sqrt(p_V)`.
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `H_V`, `H_V_err` | mag | Absolute magnitude in V, and its error. |
+| `n_H` | | Number of measurements used for `H_V`. |
+| `bands_HV` | | Bands used for `H_V`, for example `gri`. |
+| `taxonomy_size` | | Class used for the albedo. |
+| `p_taxonomy` | | Probability of `taxonomy_size`. |
+| `taxonomy_source` | | `colors`, `classy` or `none`. |
+| `albedo_source` | | `colors`, `classy` or `range`. |
+| `classes_albedo` | | Classes combined for the albedo. |
+| `p_V` | | Geometric albedo. |
+| `p_V_min`, `p_V_max` | | Lower and upper albedo. |
+| `D_km` | km | Diameter from `H_V` and `p_V`. |
+| `D_km_min`, `D_km_max` | km | Diameter range from the albedo bounds and the error of `H_V`. |
+
 ### Literature
 
 These values belong to the asteroid and are repeated on every solution. A missing property is NaN.
@@ -213,6 +232,8 @@ print(mvroc["provid"].nunique(), "asteroids")
 |---|---|
 | `gallery/orbital_distribution.png` | Orbital classes of all matched objects, the MOI and the MIC |
 | `gallery/mvroc_vs_literature_periods.png` | Catalogue periods against Greenstreet et al., Vavilov et al. and SBDB |
+| `gallery/mic_taxonomies.png` | Taxonomy plane of the MIC asteroids with one letter class |
+| `gallery/period_vs_diameter.png` | Rotation period against estimated diameter, with the cohesion curves of Vavilov et al. (2026). Fast rotators carry the diameter error, and each solution is drawn separately |
 | `reports/tab_pipeline.tex` | LaTeX counts of the reduction |
 | `reports/pipeline.md` | Markdown version of the pipeline counts |
 | `reports/tab_fastrotators.tex` | Fast-rotator table body |
