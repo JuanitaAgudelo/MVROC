@@ -2,10 +2,11 @@
 """Join every MVROC solution into the catalogue table mvroc.csv.
 
 Stage: mvroc
-Upstream: outputs/solutions/solutions.csv, outputs/taxonomies/taxonomies.csv,
-outputs/shapefits/shapefits.csv, outputs/sizes/sizes.csv,
-outputs/mics/mics.csv, outputs/periodograms/periodograms.csv,
-outputs/orbits/orbits.csv, outputs/classification/classification.csv,
+Upstream: outputs/solutions/solutions.csv, outputs/remics/remics.csv,
+outputs/taxonomies/taxonomies.csv, outputs/shapefits/shapefits.csv,
+outputs/sizes/sizes.csv, outputs/mics/mics.csv,
+outputs/periodograms/periodograms.csv, outputs/orbits/orbits.csv,
+outputs/classification/classification.csv,
 outputs/crossmatches/crossmatches.csv, outputs/legacy/legacy.csv,
 photometry (mois, states, crossmatches)
 Downstream: products
@@ -20,9 +21,11 @@ Usage (always from the pipeline/ directory):
 One row per retained rotation solution. Object fields are repeated on every
 solution of that asteroid: identifiers, observation summary, mean absolute
 magnitude in each band, the orbit used, and the orbital class. The row then
-carries the photometric solution, the taxonomic result, the shape fits and
-the size estimate. Literature properties of the same asteroid are stored
-as sbdb_* and g2026_*.
+carries the photometric solution, the quality score and the use band, the
+taxonomic result, the shape fits and the size estimate. Literature
+properties of the same asteroid are stored as sbdb_* and g2026_*. The
+catalogue column Q is the aphelion. The remics quality score is stored as
+Q_quality, and the use band is stored as band.
 mvroc.csv is rewritten on every run. The catalogue stage writes only that
 table and its log. Public reports, LaTeX tables and gallery figures are
 written by products.py.
@@ -50,6 +53,7 @@ OUT_DIR = "outputs/mvroc"
 RESULTS_CSV = f"{OUT_DIR}/mvroc.csv"
 LOG_FILE = f"{OUT_DIR}/mvroc.log"
 SOLUTIONS_CSV = mv.SOLUTIONS_CSV
+REMICS_CSV = "outputs/remics/remics.csv"
 TAXONOMIES_CSV = "outputs/taxonomies/taxonomies.csv"
 SHAPEFITS_CSV = "outputs/shapefits/shapefits.csv"
 SIZES_CSV = "outputs/sizes/sizes.csv"
@@ -80,6 +84,8 @@ SHAPE_COLUMNS = [
     if col not in ("provid", "solution_id", "p_rot_h")
 ]
 SIZE_COLUMNS = [col for col in sz.RESULTS_COLUMNS if col != "provid"]
+# remics.csv calls the quality score Q. Catalogue Q is already the aphelion.
+REMICS_COLUMNS = ["Q_quality", "band"]
 
 RESULTS_COLUMNS = [
     "provid",
@@ -104,10 +110,11 @@ RESULTS_COLUMNS = [
     "votes_dem",
     "n_series_dem",
     "bands_dem",
-] + SOLUTION_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + LEGACY_COLUMNS
+] + SOLUTION_COLUMNS + REMICS_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + LEGACY_COLUMNS
 
 UPSTREAM_FILES = [
     SOLUTIONS_CSV,
+    REMICS_CSV,
     TAXONOMIES_CSV,
     SHAPEFITS_CSV,
     SIZES_CSV,
@@ -354,17 +361,25 @@ def catalogue_rows(objects, provids=None):
     True
     """
     solutions = pd.read_csv(SOLUTIONS_CSV)
+    remics = pd.read_csv(REMICS_CSV)
     taxonomies = pd.read_csv(TAXONOMIES_CSV)
     shapefits = pd.read_csv(SHAPEFITS_CSV)
     sizes = pd.read_csv(SIZES_CSV)
     solutions["provid"] = solutions["provid"].astype(str)
+    remics["provid"] = remics["provid"].astype(str)
     taxonomies["provid"] = taxonomies["provid"].astype(str)
     shapefits["provid"] = shapefits["provid"].astype(str)
     sizes["provid"] = sizes["provid"].astype(str)
+    remics = remics.rename(columns={"Q": "Q_quality"})
     if provids is not None:
         solutions = solutions[solutions["provid"].isin(provids)]
 
     catalogue = solutions.merge(objects, on="provid", how="left")
+    catalogue = catalogue.merge(
+        remics[["provid", "solution_id", "Q_quality", "band"]],
+        on=["provid", "solution_id"],
+        how="left",
+    )
     catalogue = catalogue.merge(
         taxonomies,
         on=["provid", "solution_id"],
@@ -407,6 +422,7 @@ def print_catalogue(rows):
     ...     "epoch_utc_ini": "2025-01-01 00:00:00",
     ...     "epoch_utc_end": "2025-01-02 00:00:00", "a": [2.7],
     ...     "orbit_class": ["MBA"], "p_rot_h": [5.0],
+    ...     "Q_quality": [2.3], "band": ["B"],
     ...     "taxonomy_lsst": ["S"]})
     >>> output = StringIO()
     >>> with redirect_stdout(output):
@@ -429,7 +445,8 @@ def print_catalogue(rows):
     for _, row in rows.iterrows():
         print(
             f"  solution {row['solution_id']}: "
-            f"p_rot_h={row['p_rot_h']}  taxonomy={row['taxonomy_lsst']}"
+            f"p_rot_h={row['p_rot_h']}  Q_quality={row['Q_quality']}  "
+            f"band={row['band']}  taxonomy={row['taxonomy_lsst']}"
         )
 
 # ---------------------------------------------------------------------------
@@ -500,8 +517,9 @@ def mvroc_mvroc():
 
     Must be launched from the pipeline/ directory.
     Stage: mvroc
-    Upstream: solutions, taxonomies, shapefits, sizes, mics, periodograms,
-    orbits, classification, crossmatches, legacy and MOI photometry
+    Upstream: solutions, remics, taxonomies, shapefits, sizes, mics,
+    periodograms, orbits, classification, crossmatches, legacy and MOI
+    photometry
     Downstream: products
 
     Command-line
@@ -524,6 +542,8 @@ def mvroc_mvroc():
     ------
     outputs/solutions/solutions.csv
         One row per retained photometric solution.
+    outputs/remics/remics.csv
+        Quality score Q and use band of each remaining solution.
     outputs/taxonomies/taxonomies.csv
         Taxonomic result of each solution.
     outputs/shapefits/shapefits.csv

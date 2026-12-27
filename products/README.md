@@ -121,6 +121,15 @@ Colors come from the joint multiband fit. One rotation model is shared by the fi
 | `z-y` | mag | Color `z - y`. |
 | `u-g_err` … `z-y_err` | mag | Uncertainty of the matching color. |
 
+### Quality
+
+The quality score and the use band come from `remics.csv`. They belong to the solution. The orbit column `Q` is the aphelion, so the quality score is stored as `Q_quality`. A solution that was not classified has both values missing.
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `Q_quality` | | Quality score of the solution, from 1 to 9. |
+| `band` | | Use band `A`, `B`, `C` or `D`. |
+
 ### Photometric taxonomy
 
 The taxonomy uses `g-r`, `r-i` and `i-z`. Reflectances are normalised to g with the LSST AB solar magnitudes. The gri slope comes from a weighted straight-line fit anchored at `R_g = 1`. `(i-z)'` is the asteroid `i-z` minus the solar `i-z` of 0.02 mag. The class is one of A, B, C, D, L, Q, S, V or X. A solution without the three colors has `taxonomy_lsst = no data`. `indeterminate` means the uncertainties cover more than one class. `unclassified` means the solution falls outside the class boxes.
@@ -166,8 +175,8 @@ Each solution is fitted twice on the color-corrected fold. The contact-binary mo
 | `p_rot_sph_h` | h | Rotation period fitted by the contact-binary model. |
 | `chi_r_ell` | | Reduced chi-squared of the ellipsoid fit. |
 | `absr_deltam_ell` | | Mean absolute residual divided by `amp_ell`. |
-| `b_over_a` | | Ellipsoid axis ratio `b/a`, with the long axis `a = 1`. |
-| `b_over_a_err` | | Uncertainty of `b_over_a`. |
+| `a_over_b` | | Ellipsoid axis ratio `a/b`, with the long axis `a = 1`. |
+| `a_over_b_err` | | Uncertainty of `a_over_b`. |
 | `amp_ell` | mag | Peak-to-peak amplitude of the ellipsoid model. |
 | `m_mid_ell` | mag | Midpoint magnitude of the ellipsoid model. |
 | `m_ab` | mag | Magnitude of the ellipsoid when the `a-b` face points to the observer. |

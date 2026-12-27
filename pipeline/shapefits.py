@@ -76,8 +76,8 @@ SHAPE_COLUMNS = [
     "p_rot_sph_h",
     "chi_r_ell",
     "absr_deltam_ell",
-    "b_over_a",
-    "b_over_a_err",
+    "a_over_b",
+    "a_over_b_err",
     "amp_ell",
     "m_mid_ell",
     "m_ab",
@@ -438,10 +438,16 @@ def fit_ellipsoid(t, y, dy, freq0, t0):
     m_bright, m_faint = float(m_grid.min()), float(m_grid.max())
     amp_ell = m_faint - m_bright
     model = ellipsoid_mag(rotational_phase(t, t0, freq), m_ab, b, 1.0, 0.0, theta0)
+    b = float(b)
+    b_err = float(err[1])
+    # The fit uses b/a. The reported axis ratio is the elongation a/b.
+    a_over_b = 1.0 / b
+    a_over_b_err = b_err / (b * b)
     return {
         "m_ab": float(m_ab),
-        "b_over_a": float(b),
-        "b_over_a_err": float(err[1]),
+        "b_over_a": b,
+        "a_over_b": float(a_over_b),
+        "a_over_b_err": float(a_over_b_err),
         "theta0": float(theta0),
         "freq": float(freq),
         "chi_r_ell": float(chi_r),
@@ -586,19 +592,21 @@ def draw_sphere_inset(ax, q_can, box=None, phi_deg=None):
     axins.set_aspect("equal", adjustable="box")
 
 
-def draw_ellipsoid_inset(ax, b_over_a, box=None):
+def draw_ellipsoid_inset(ax, a_over_b, box=None):
     """Draw the fitted equator-on ellipsoid inside ax.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
         Axes that receive the inset.
-    b_over_a : float
-        Fitted axis ratio.
+    a_over_b : float
+        Reported axis ratio a/b.
     box : sequence of float or None
         Inset box in axes coordinates.
     """
-    a_ax, b_ax, c_ax = 1.0, float(b_over_a), float(b_over_a)
+    a_over_b = float(a_over_b)
+    b_over_a = 1.0 / a_over_b
+    a_ax, b_ax, c_ax = 1.0, b_over_a, b_over_a
     alpha, beta = np.deg2rad(18), np.deg2rad(12)
     view = np.array([np.sin(alpha), np.cos(alpha) * np.cos(beta), np.sin(beta)])
     view /= np.linalg.norm(view)
@@ -676,7 +684,7 @@ def draw_ellipsoid_inset(ax, b_over_a, box=None):
     axins.text(
         0.5 * (x_min + x_max),
         label_y,
-        rf"$b/a = {b_over_a:.2f}$",
+        rf"$a/b = {a_over_b:.2f}$",
         ha="center",
         va="top",
         fontsize=7,
@@ -835,7 +843,7 @@ def shapefits_plot(provid, solution_id, p_rot_h, frame, y, dy, freq0, spheres, e
         for spine in ax_draw.spines.values():
             spine.set_visible(False)
     draw_sphere_inset(ax_sph_draw, spheres["q_sph"], phi_deg=float(spheres["phi_sph_deg"]))
-    draw_ellipsoid_inset(ax_ell_draw, ellipsoid["b_over_a"])
+    draw_ellipsoid_inset(ax_ell_draw, ellipsoid["a_over_b"])
     fig.subplots_adjust(left=0.08, right=0.97, top=0.94, bottom=0.07)
     path = shapefits_figure_path(provid, solution_id)
     mv.save_figure(fig, path, watermark_axes=(ax,))
@@ -959,7 +967,7 @@ def mvroc_shapefits_asteroid(df, provid, solutions, qplot=True, write_csv=True):
             f"P_sph = {spheres['p_rot_sph_h']:.4f} h; "
             f"chi_r_ell = {ellipsoid['chi_r_ell']:.2f}, "
             f"absr_deltam_ell = {ellipsoid['absr_deltam_ell']:.3f}, "
-            f"b/a = {ellipsoid['b_over_a']:.3f}, "
+            f"a/b = {ellipsoid['a_over_b']:.3f}, "
             f"P_ell = {ellipsoid['p_rot_ell_h']:.4f} h"
         )
 
@@ -1128,7 +1136,7 @@ def remove_shapefits_figures(provid):
     return removed
 
 def upgrade_shapefits_csv():
-    """Rewrite shapefits.csv when only the residual-statistic columns changed.
+    """Rewrite shapefits.csv when only retired columns changed.
 
     Returns
     -------
@@ -1144,6 +1152,8 @@ def upgrade_shapefits_csv():
         "sqrt_chi2_over_deltam2_ell",
         "r_deltam_sph",
         "r_deltam_ell",
+        "b_over_a",
+        "b_over_a_err",
     }
     renamed = {
         "r_deltam_sph": "absr_deltam_sph",
@@ -1161,6 +1171,12 @@ def upgrade_shapefits_csv():
     for old, new in renamed.items():
         if old in table.columns and new not in table.columns:
             table[new] = table[old]
+    if "b_over_a" in table.columns and "a_over_b" not in table.columns:
+        b_over_a = pd.to_numeric(table["b_over_a"], errors="coerce")
+        table["a_over_b"] = 1.0 / b_over_a
+        if "b_over_a_err" in table.columns:
+            b_err = pd.to_numeric(table["b_over_a_err"], errors="coerce")
+            table["a_over_b_err"] = b_err / (b_over_a * b_over_a)
     for column in RESULTS_COLUMNS:
         if column not in table.columns:
             table[column] = np.nan

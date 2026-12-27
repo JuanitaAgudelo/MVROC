@@ -128,8 +128,8 @@ The pipeline is sequential. Each driver reads earlier outputs only.
 inputs
   → crossmatches → orbits → classification → states → mois
   → legacy
-  → periodograms → foldings → mics → solutions → taxonomies
-  → shapefits → sizes → mvroc → products
+  → periodograms → foldings → mics → solutions → remics
+  → taxonomies → shapefits → sizes → mvroc → products
 ```
 
 | Order | Stage | Driver today | Number objects | CPU time | Files | Notes |
@@ -144,11 +144,12 @@ inputs
 | 8 | `foldings` | `foldings.py` | 7,737 | 71.4 min (554 ms/object) | 33,484 files, 1.09 GB, 34.2 kB/file | needs `periodograms.csv` |
 | 9 | `mics` | `mics_OI.py` | 816 | < 0.1 min (< 10 ms/object) | 2 files, 49.7 kB, 24.8 kB/file | human select-1..5 in `foldings_figures/.gallapp_multi` → `mics.csv`. j or g alone stay out; j or g plus a selected panel still enter |
 | 10 | `solutions` | `solutions.py` | 739 | 4.5 min (365 ms/object) | 1,155 files, 77.4 MB, 68.6 kB/file | needs `mics.csv` |
-| 11 | `taxonomies` | `taxonomies.py` | 739 | 1.6 min (130 ms/object) | 195 files, 14.3 MB, 74.8 kB/file | needs `solutions.csv` (colors g-r, r-i, i-z) |
-| 12 | `shapefits` | `shapefits.py` | 739 | 20.5 min (1,664 ms/object) | 1,150 files, 105.6 MB, 94.0 kB/file | after `taxonomies`; contact-binary and ellipsoid fits of each retained solution; needs `solutions.csv` and photometry |
-| 13 | `sizes` | `sizes.py` | 1,036 | 2.0 min (116 ms/object) | 2 files, 450 kB, 225 kB/file | after `shapefits`; H_V, albedo and diameter of each MIC asteroid, following Vavilov et al. (2026); needs `shapefits.csv`, `taxonomies.csv`, photometry and `inputs/taxclass-albedos.csv` |
-| 14 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
-| 15 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
+| 11 | `remics` | `remics_OI.py` | 1,605 | < 0.1 min | 3 files | after the manual classification of the solution figures; removes solutions marked `e`, rewrites `mics.csv`, writes `remics.csv` with the classes, `Q` and the use band |
+| 12 | `taxonomies` | `taxonomies.py` | 739 | 1.6 min (130 ms/object) | 195 files, 14.3 MB, 74.8 kB/file | needs `solutions.csv` (colors g-r, r-i, i-z) |
+| 13 | `shapefits` | `shapefits.py` | 739 | 20.5 min (1,664 ms/object) | 1,150 files, 105.6 MB, 94.0 kB/file | after `taxonomies`; contact-binary and ellipsoid fits of each retained solution; needs `solutions.csv` and photometry |
+| 14 | `sizes` | `sizes.py` | 1,036 | 2.0 min (116 ms/object) | 2 files, 450 kB, 225 kB/file | after `shapefits`; H_V, albedo and diameter of each MIC asteroid, following Vavilov et al. (2026); needs `shapefits.csv`, `taxonomies.csv`, photometry and `inputs/taxclass-albedos.csv` |
+| 15 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
+| 16 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
 
 Number of objects and CPU time are for the data available in November 2026.
 The times come from the stage logs in `outputs/`. Classification was timed
@@ -172,7 +173,9 @@ count leaves out `gallapp-sidecars-521.zip` and the backup of `.gallapp_multi`.
 
 `mics_OI.py` reads the gallapp classification and writes `outputs/mics/mics.csv`. An object marked only `j` or only `g` is not a MIC. An object that also has a selected panel enters even when `j` or `g` is present.
 
-`solutions.py` writes one folding figure per solution in `outputs/solutions/solutions_figures/`. The class scheme for those curves is in `tmp/classes.md`: `excluded` (e), `uncertain` (u), `clustered` (r), `clean-fold` (c), `noisy` (n), `scattered` (s), `undersampled` (d), `phase-incomplete` (p), `contaminated` (x), `anomalous` (a) and `non-harmonic` (h). The marks `jpl-sbdb` (j) and `green` (g) record a published period. The gallapp file `outputs/solutions/solutions_figures/.gallapp_classes` still holds the previous class list until the classification driver is updated. `make cleanstep STEP=solutions` keeps that class list.
+`solutions.py` writes one folding figure per solution in `outputs/solutions/solutions_figures/`. The class scheme for those curves is in `tmp/classes.md`: `excluded` (e), `uncertain` (u), `clustered` (r), `clean-fold` (c), `noisy` (n), `scattered` (s), `undersampled` (d), `phase-incomplete` (p), `contaminated` (x), `anomalous` (a) and `non-harmonic` (h). The marks `jpl-sbdb` (j) and `green` (g) record a published period. The gallapp file `outputs/solutions/solutions_figures/.gallapp_classes` holds that class list. `make cleanstep STEP=solutions` keeps that class list.
+
+`remics_OI.py` runs after the solution figures have been classified by eye. It reads `outputs/solutions/solutions_figures/.gallapp_multi`. A solution marked `e` is removed from `outputs/solutions/solutions.csv`, and its solution figure is deleted. If every solution of an asteroid is excluded, the asteroid is removed from `outputs/mics/mics.csv`. If only some solutions are excluded, the asteroid stays in `mics.csv` and those solution ids are removed from its row. The excluded lines are then deleted from `.gallapp_multi`, so a later run does not treat a remaining curve as excluded. `outputs/remics/remics.csv` stores the solutions that remain, with the class letters, for example `s, d, p, a`, the quality score `Q` and the use band. A solution marked `e` is left out of `remics.csv`. The rules for `Q` are in `tmp/classes.md`. Run `python remics_OI.py all`. After that run, `taxonomies`, `shapefits`, `sizes`, `mvroc` and `products` have to be run again so their tables match the solutions that remain. The run of 27 December 2026 read 1,605 solutions, excluded 355, removed 175 asteroids, and kept 1,250 solutions of 861 asteroids. One solution, 2025 MU9 S2, had no classification and was kept.
 
 ### Orbital classes
 
@@ -254,6 +257,7 @@ python foldings.py all quiet
 python foldings.py all data quiet
 python mics_OI.py all
 python solutions.py all
+python remics_OI.py all
 python taxonomies.py all
 python shapefits.py all quiet nproc=4
 python sizes.py all
@@ -332,10 +336,12 @@ from `inputs/ssoBFT-latest_Asteroid.parquet`.
 solution. The row repeats the object identifiers, the observation summary
 (`n_obs`, first and last epoch, band counts and mean `H`), the orbit, the
 orbital class, the MIC and periodogram context, every column of
-`solutions.csv`, every column of `taxonomies.csv`, every shape-fit column of
+`solutions.csv`, the quality score and the use band of `remics.csv`,
+every column of `taxonomies.csv`, every shape-fit column of
 `shapefits.csv`, every size column of `sizes.csv`, and the literature
 columns `sbdb_*` and `g2026_*` from
-`outputs/legacy/legacy.csv`. `mvroc.csv` is rewritten
+`outputs/legacy/legacy.csv`. The orbit column `Q` is the aphelion, so the
+remics quality score is stored as `Q_quality` and the use band as `band`. `mvroc.csv` is rewritten
 on every run. The catalogue stage writes only that table and `mvroc.log`.
 The shared pipeline helpers live in `mvroc_common.py`.
 

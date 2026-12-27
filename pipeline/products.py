@@ -1447,7 +1447,7 @@ def period_diameter_plot(catalogue):
 
     ax.set_ylabel("Rotation period [h]")
     ax.set_title(
-        f"MIC ({table['provid'].nunique()} asteroids, {len(table)} solutions)"
+        f"MVROC {table['provid'].nunique()} asteroids, {len(table)} solutions"
     )
     handles = []
     tax = table["taxonomy_size"].astype(str)
@@ -1892,8 +1892,8 @@ def fast_rotator_rows(catalogue):
     Returns
     -------
     list of dict
-        Mean period, magnitude, amplitude, axis ratio, category and
-        literature flags.
+        Mean period, magnitude, amplitude, axis ratio, quality score,
+        category and literature flags.
     """
     table = catalogue.copy()
     table["provid"] = table["provid"].astype(str)
@@ -1930,7 +1930,8 @@ def fast_rotator_rows(catalogue):
                 "p_min": float(group["p_rot_h"].mean()) * 60.0,
                 "h_v": float(group["H_V"].mean()),
                 "amp": float(group["amp"].mean()),
-                "b_over_a": float(group["b_over_a"].mean()),
+                "a_over_b": float(group["a_over_b"].mean()),
+                "q_quality": float(group["Q_quality"].mean()),
                 "taxonomy": tax if tax not in ("", "nan", "None") else "--",
                 "source": source if source not in ("", "nan", "None", "none") else "--",
                 "greenstreet": greenstreet,
@@ -1985,7 +1986,8 @@ def fast_rotator_cells(row, latex=False):
         h_text = "--"
         d_text = "--"
     amp_text = format_amplitude(row["amp"]) if np.isfinite(row["amp"]) else "--"
-    ba_text = f"{row['b_over_a']:.2f}" if np.isfinite(row["b_over_a"]) else "--"
+    ba_text = f"{row['a_over_b']:.2f}" if np.isfinite(row["a_over_b"]) else "--"
+    q_text = f"{row['q_quality']:.2f}" if np.isfinite(row["q_quality"]) else "--"
     refs = []
     if row["greenstreet"]:
         refs.append("1")
@@ -1999,11 +2001,11 @@ def fast_rotator_cells(row, latex=False):
         d_text,
         amp_text,
         ba_text,
-        "--",
-        lit_text,
+        q_text,
         row["taxonomy"],
         taxonomy_source_cell(row["source"], latex=latex),
         row["category"],
+        lit_text,
     ]
 
 
@@ -2013,12 +2015,11 @@ def fast_rotator_table(catalogue):
     One row per asteroid whose shortest period and nominal diameter
     require more than 1 hPa, at a density of 1.5 g/cm3. The body is
     a longtable fragment, so the table can continue on the next page.
-    Period, H_V, amplitude and b/a are means over the solutions of
-    that asteroid. Rows are ordered by increasing mean period. FR
+    Period, H_V, amplitude, a/b and Q are means over the solutions
+    of that asteroid. Rows are ordered by increasing mean period. FR
     means at most 1 kPa, SFR means more than 1 kPa and at most
     10 kPa, and UFR means more than 10 kPa. Literature [1] is
     Greenstreet et al. (2026) and [2] is Vavilov et al. (2026).
-    Q is left as a dash.
 
     Parameters
     ----------
@@ -2032,8 +2033,8 @@ def fast_rotator_table(catalogue):
     """
     header = (
         r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_V\rangle$ & "
-        r"$D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle b/a\rangle$ & $Q$ & "
-        r"Literature & Tax. & Source & Cat. \\"
+        r"$D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle a/b\rangle$ & $\langle Q\rangle$ & "
+        r"Tax. & Source & Cat. & Literature \\"
     )
     caption = (
         r"MIC asteroids whose shortest period and nominal diameter require a "
@@ -2045,10 +2046,10 @@ def fast_rotator_table(catalogue):
         r"diameter is $D = 1.329\times 10^{6}\,\mathrm{m}\,10^{-\langle H_V\rangle/5}"
         r"/\sqrt{p_V}$, with the geometric albedo $p_V$ taken from 0.25 to 0.05; "
         r"the smaller diameter assumes the higher albedo. $\langle\Delta m\rangle$ "
-        r"is the peak-to-peak range of the fitted light curve, and $\langle b/a\rangle$ "
-        r"is the axis ratio of the equator-on ellipsoid; both are means over the "
-        r"solutions of the asteroid. $Q$ is the quality of the period and is not yet "
-        r"assigned. Literature: [1] \citet{Greenstreet_2026}; [2] "
+        r"is the peak-to-peak range of the fitted light curve, and $\langle a/b\rangle$ "
+        r"is the axis ratio of the equator-on ellipsoid. $\langle Q\rangle$ is the "
+        r"quality score of the period. These three quantities are means over the "
+        r"solutions of the asteroid. Literature: [1] \citet{Greenstreet_2026}; [2] "
         r"\citet{vavilov2026discovery}. Tax. is the taxonomic class stored for the "
         r"size estimate, and Source is MVROC colors or \texttt{classy}. Cat. is "
         r"FR when the required cohesion is at most $1$~kPa, SFR when it is larger "
@@ -2100,7 +2101,7 @@ def fast_rotator_table_part(catalogue, start, stop):
     lines = [
         r"\begin{tabular*}{\tblwidth}{@{}LCCCCCCRC@{}}",
         r"\toprule",
-        r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_r\rangle$ & $D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle b/a\rangle$ & $Q$ & Literature & Cat. \\",
+        r"Asteroid & $\langle P_{\mathrm{rot}}\rangle$ (min) & $\langle H_r\rangle$ & $D$ (m) & $\langle\Delta m\rangle$ (mag) & $\langle a/b\rangle$ & $\langle Q\rangle$ & Literature & Cat. \\",
         r"\midrule",
     ]
     for row in fast_rotator_rows(catalogue)[start:stop]:
@@ -2124,8 +2125,8 @@ def fast_rotator_markdown(catalogue):
     lines = [
         "# Fast rotators",
         "",
-        "| Asteroid | ⟨P_rot⟩ (min) | ⟨H_V⟩ | D (m) | ⟨Δm⟩ (mag) | ⟨b/a⟩ | Q | Literature | Tax. | Source | Cat. |",
-        "|---|---:|---:|---:|---:|---:|---|---|---|---|---|",
+        "| Asteroid | ⟨P_rot⟩ (min) | ⟨H_V⟩ | D (m) | ⟨Δm⟩ (mag) | ⟨a/b⟩ | ⟨Q⟩ | Tax. | Source | Cat. | Literature |",
+        "|---|---:|---:|---:|---:|---:|---:|---|---|---|---|",
     ]
     for row in fast_rotator_rows(catalogue):
         lines.append("| " + " | ".join(fast_rotator_cells(row)) + " |")
@@ -2756,7 +2757,9 @@ def mvroc_products():
     )
 
     # --> Public copies of the figures used for classification.
+    print("Copying folding figures ...")
     n_folding = copy_figure_dir(FOLDING_FIGURES, PUBLIC_FOLDING_FIGURES)
+    print("Copying solution figures ...")
     n_solution = copy_figure_dir(SOLUTION_FIGURES, PUBLIC_SOLUTION_FIGURES)
     print(f"Folding figures: {n_folding} -> {PUBLIC_FOLDING_FIGURES}")
     print(f"Solution figures: {n_solution} -> {PUBLIC_SOLUTION_FIGURES}")
