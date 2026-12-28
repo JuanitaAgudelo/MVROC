@@ -129,7 +129,7 @@ inputs
   → crossmatches → orbits → classification → states → mois
   → legacy
   → periodograms → foldings → mics → solutions → remics
-  → taxonomies → shapefits → sizes → mvroc → products
+  → taxonomies → shapefits → sizes → dynamics → mvroc → products
 ```
 
 | Order | Stage | Driver today | Number objects | CPU time | Files | Notes |
@@ -148,8 +148,9 @@ inputs
 | 12 | `taxonomies` | `taxonomies.py` | 739 | 1.6 min (130 ms/object) | 195 files, 14.3 MB, 74.8 kB/file | needs `solutions.csv` (colors g-r, r-i, i-z) |
 | 13 | `shapefits` | `shapefits.py` | 739 | 20.5 min (1,664 ms/object) | 1,150 files, 105.6 MB, 94.0 kB/file | after `taxonomies`; contact-binary and ellipsoid fits of each retained solution; needs `solutions.csv` and photometry |
 | 14 | `sizes` | `sizes.py` | 1,036 | 2.0 min (116 ms/object) | 2 files, 450 kB, 225 kB/file | after `shapefits`; H_V, albedo and diameter of each MIC asteroid, following Vavilov et al. (2026); needs `shapefits.csv`, `taxonomies.csv`, photometry and `inputs/taxclass-albedos.csv` |
-| 15 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
-| 16 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
+| 15 | `dynamics` | `dynamics.py` | 861 | 0.8 min (1.3 s/integrated object) | 58 files, 2.6 MB, 46.6 kB/file | after `mics`; resonance state and `flag_resonant` of each MIC asteroid (38 integrated, 7 librating); needs `mics.csv`, `orbits.csv` and a connection to JPL Horizons for the planets |
+| 16 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | 4 files, 1.6 MB, 398 kB/file | joins each solution into `outputs/mvroc/mvroc.csv` |
+| 17 | `products` | `products.py` | 739 | 0.1 min | 9,381 files, 926.6 MB, 101 kB/file | last stage; writes `../products/gallery/orbital_distribution.png`, the reports in `../products/reports/`, copies the folding and solution figures, releases `../products/releases/mvroc_YYYYMMDD.csv` and writes `../products/RELEASE.md` |
 
 Number of objects and CPU time are for the data available in November 2026.
 The times come from the stage logs in `outputs/`. Classification was timed
@@ -158,6 +159,13 @@ catalogue was timed the same day. Shapefits was timed on
 24 December 2026 with 4 workers; 20.5 min is the wall time of that run.
 Sizes was timed on 26 December 2026 on 1,036 MIC asteroids; 2.0 min is the
 wall time of that run.
+The resonance search of `dynamics` was timed on 28 December 2026 on 861 MIC
+asteroids, 38 of them inside a resonance window. Two full runs took 0.7 and
+0.8 min of wall time, including the JPL Horizons queries for the planets, so
+the time also depends on the network. The other 823 asteroids are not
+integrated. The cost grows with the integration time of each window: none of
+these asteroids falls in a Neptune window, which integrates 50,000 to 150,000
+years, so those have not been timed.
 Foldings is 59.3 min for the figures and `foldings.csv`, plus 12.1 min for
 the panel-data run of 26 December 2026. Periodograms come from
 `code/figures/figures_mvroc_moi/processing.log`: the 18 November 2026 run used
@@ -261,6 +269,7 @@ python remics_OI.py all
 python taxonomies.py all
 python shapefits.py all quiet nproc=4
 python sizes.py all
+python dynamics.py all
 python mvroc.py all
 python products.py all
 ```
@@ -331,6 +340,18 @@ The larger end uses the lower albedo and `H_V` minus its error.
 line. `python sizes.py "1981 US22" force` repeats that asteroid and replaces
 its row. The albedo table is built by `python3 .bin/taxclass_albedos.py`
 from `inputs/ssoBFT-latest_Asteroid.parquet`.
+
+`dynamics.py` runs before `mvroc.py`. It reads the objects of
+`outputs/mics/mics.csv` and their elements in `outputs/orbits/orbits.csv`, and
+integrates the asteroids whose semimajor axis falls inside one of the
+mean-motion resonance windows of the driver. The asteroids start from those MPC
+elements. The planets start from JPL Horizons at the epoch of the elements, and
+REBOUND (IAS15) integrates the system with the asteroids as test particles. An
+asteroid is `librating`, with `flag_resonant = 1`, when its critical argument
+leaves an arc wider than 10 degrees unvisited. `python dynamics.py all` writes
+`outputs/dynamics/dynamics.csv`, `libration_states/` and one figure of the
+critical argument per integrated asteroid. `mvroc.py` does not read these
+results yet.
 
 `mvroc.py` writes `outputs/mvroc/mvroc.csv`, one row per
 solution. The row repeats the object identifiers, the observation summary

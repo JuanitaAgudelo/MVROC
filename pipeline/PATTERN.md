@@ -3,7 +3,7 @@
 How to write a stage driver under `pipeline/`. Global variables and helpers of the pipeline: `mvroc_common.py` . Reference implementations:
 `crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`, `legacy.py`,
 `periodograms.py`, `foldings.py`, `mics_OI.py`, `solutions.py`, `taxonomies.py`,
-`shapefits.py`, `sizes.py`, `mvroc.py`, `products.py`.
+`shapefits.py`, `sizes.py`, `dynamics.py`, `mvroc.py`, `products.py`.
 
 ---
 
@@ -48,6 +48,7 @@ pipeline/                       # cwd for every driver
     taxonomies/
     shapefits/
     sizes/
+    dynamics/
     mvroc/
     products/
   mvroc_common.py
@@ -66,6 +67,7 @@ pipeline/                       # cwd for every driver
   taxonomies.py
   shapefits.py
   sizes.py
+  dynamics.py
   PATTERN.md
 ```
 
@@ -199,8 +201,9 @@ file named `photometry.*`.
 | 12 | `taxonomies` | `outputs/solutions/solutions.csv` (colors `g-r`, `r-i`, `i-z`) | `outputs/taxonomies/taxonomies.csv`, `taxonomies_figures/*_taxonomy.webp`, `taxonomies.log` |
 | 13 | `shapefits` | `outputs/taxonomies/taxonomies.csv`, `outputs/solutions/solutions.csv` + photometry | `outputs/shapefits/shapefits.csv`, `shapefits_figures/*_S*_shapefits.webp`, `shapefits.log` |
 | 14 | `sizes` | `outputs/shapefits/shapefits.csv`, `outputs/taxonomies/taxonomies.csv`, `inputs/taxclass-albedos.csv` + photometry | `outputs/sizes/sizes.csv`, `sizes.log` |
-| 15 | `mvroc` | `outputs/solutions/solutions.csv`, `outputs/remics/remics.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/shapefits/shapefits.csv`, `outputs/sizes/sizes.csv`, `outputs/mics/mics.csv`, `outputs/periodograms/periodograms.csv`, `outputs/orbits/orbits.csv`, `outputs/classification/classification.csv`, `outputs/crossmatches/crossmatches.csv`, `outputs/legacy/legacy.csv`, photometry | `outputs/mvroc/mvroc.csv`, `mvroc.log` |
-| 16 | `products` | `outputs/mvroc/mvroc.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/classification/classification.csv`, `outputs/orbits/orbits.csv`, `outputs/mois/mois.parquet`, `outputs/mics/mics.csv`, `outputs/foldings/foldings_figures/`, `outputs/solutions/solutions_figures/` | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png`, `../products/reports/tab_pipeline.tex`, `../products/reports/pipeline.md`, `../products/reports/tab_fastrotators.tex`, `../products/reports/fastrotators.md`, `../products/figures/folding_figures/`, `../products/figures/solution_figures/`, `../products/releases/mvroc_YYYYMMDD.csv`, `../products/mvroc_latest.csv`, `../products/mvroc_quickstart.ipynb`, `outputs/products/products.log` |
+| 15 | `dynamics` | `outputs/mics/mics.csv`, `outputs/orbits/orbits.csv`, JPL Horizons (planets) | `outputs/dynamics/dynamics.csv`, `libration_states/<resonance>.csv`, `dynamics_figures/*_dynamics.webp`, `dynamics.log` |
+| 16 | `mvroc` | `outputs/solutions/solutions.csv`, `outputs/remics/remics.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/shapefits/shapefits.csv`, `outputs/sizes/sizes.csv`, `outputs/mics/mics.csv`, `outputs/periodograms/periodograms.csv`, `outputs/orbits/orbits.csv`, `outputs/classification/classification.csv`, `outputs/crossmatches/crossmatches.csv`, `outputs/legacy/legacy.csv`, photometry | `outputs/mvroc/mvroc.csv`, `mvroc.log` |
+| 17 | `products` | `outputs/mvroc/mvroc.csv`, `outputs/taxonomies/taxonomies.csv`, `outputs/classification/classification.csv`, `outputs/orbits/orbits.csv`, `outputs/mois/mois.parquet`, `outputs/mics/mics.csv`, `outputs/foldings/foldings_figures/`, `outputs/solutions/solutions_figures/` | `../products/gallery/orbital_distribution.png`, `../products/gallery/mvroc_vs_literature_periods.png`, `../products/reports/tab_pipeline.tex`, `../products/reports/pipeline.md`, `../products/reports/tab_fastrotators.tex`, `../products/reports/fastrotators.md`, `../products/figures/folding_figures/`, `../products/figures/solution_figures/`, `../products/releases/mvroc_YYYYMMDD.csv`, `../products/mvroc_latest.csv`, `../products/mvroc_quickstart.ipynb`, `outputs/products/products.log` |
 
 `crossmatches`, `orbits`, `classification`, `states`, `mois`, `legacy` and `mics` have drivers.
 Column schemas still apply (Appendix A).
@@ -364,6 +367,22 @@ and writes:
 - `outputs/sizes/sizes.csv` (one row per MIC asteroid)
 - `outputs/sizes/sizes.log`
 
+**`dynamics.py`** reads:
+
+- `outputs/mics/mics.csv` (`provid`)
+- `outputs/orbits/orbits.csv` (`epoch_tdb`, `a`, `e`, `incl`, `node`,
+  `peri`, `M`)
+- JPL Horizons state vectors of the Sun and the planets (network)
+
+An asteroid whose `a` falls inside a resonance window is integrated with
+REBOUND (IAS15), and its critical argument is classified as librating or
+circulating. It writes:
+
+- `outputs/dynamics/dynamics.csv` (one row per asteroid, `flag_resonant`)
+- `outputs/dynamics/libration_states/<resonance>.csv`
+- `outputs/dynamics/dynamics_figures/<provid>_dynamics.webp`
+- `outputs/dynamics/dynamics.log`
+
 **`mvroc.py`** joins the solution catalogue and writes:
 
 - `outputs/mvroc/mvroc.csv` (one row per solution; rewritten on every run)
@@ -406,6 +425,7 @@ python periodograms.py "1981 US22"
 python foldings.py all
 python solutions.py "1981 US22"
 python taxonomies.py all
+python dynamics.py all
 python mvroc.py all
 python products.py all
 ```
@@ -1345,6 +1365,30 @@ repository root.
 Also written under `pipeline/outputs/products/`:
 
 - `products.log` — mirrored stdout
+
+---
+
+### A.17 `outputs/dynamics/dynamics.csv`
+
+Written by `dynamics.py`. **One row per asteroid** of `mics.csv`. An
+asteroid without orbital elements in `orbits.csv` has no row.
+
+| Column | Meaning |
+|--------|---------|
+| `provid` | Asteroid name, as in `mics.csv` |
+| `a` | Semimajor axis of `orbits.csv` (au), used to choose the window |
+| `resonance` | Resonance window key; empty outside every window |
+| `state` | `librating`, `circulating` or `no_window` |
+| `max_gap_deg` | Widest arc never visited by the critical argument (deg) |
+| `flag_resonant` | 1 when `state` is `librating`, 0 otherwise |
+| `t_max_yr` | Integration time (yr); empty for `no_window` |
+| `epoch_tdb` | Epoch of the elements and start of the integration |
+
+Also written under `outputs/dynamics/`:
+
+- `libration_states/<resonance>.csv` — `provid` and `state` of each window
+- `dynamics_figures/<provid>_dynamics.webp` — critical argument against time
+- `dynamics.log` — mirrored stdout
 
 -----
 [MVROC Team](https://github.com/seap-udea/MVROC) (2026-present)
