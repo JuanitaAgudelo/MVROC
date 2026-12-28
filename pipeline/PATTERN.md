@@ -1,7 +1,7 @@
 # MVROC pipeline driver pattern
 
 How to write a stage driver under `pipeline/`. Global variables and helpers of the pipeline: `mvroc_common.py` . Reference implementations:
-`crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
+`get_data.py`, `crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
 `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`,
 `mvroc.py`.
 
@@ -28,13 +28,15 @@ Always run with **cwd = `pipeline/`**. Paths are relative strings from there.
 ```text
 pipeline/                       # cwd for every driver
   inputs/                       # raw downloads (not committed to git)
-    obs_sbn_X05_full.parquet    # Rubin MPC observations
+    obs_sbn_X05_full.parquet    # Rubin MPC observations (exact copy of the export)
+    obs_sbn_X05_dedup.parquet   # same, without duplicated detections (get_data)
     mpcorb_extended.dat.gz      # MPCORB extended (MPC)
     kernels/                    # SPICE kernels (used by states)
       naif0012.tls              #   leap seconds
       gm_de440.tpc              #   GM of the Sun (DE440)
       de440s.bsp                #   planetary ephemeris (Earth position)
   outputs/                      # stage outputs only
+    get_data/
     crossmatches/
     orbits/
     classification/
@@ -50,6 +52,7 @@ pipeline/                       # cwd for every driver
     simulate_solutions.py       # temporary: simulated solutions.csv rows
   mvroc_common.py
   mvroc.py
+  get_data.py
   crossmatches.py
   orbits.py
   classification.py
@@ -128,6 +131,26 @@ make get_public_data
 
 Also skips existing local files; delete them first to force a refresh.
 
+**Incremental update — `get_data.py` (stage 0).** Keeps the observations
+and MPCORB up to date without downloading the full Rubin export again:
+
+```bash
+python get_data.py all
+```
+
+The Rubin export is also published as daily partitions (rows that entered
+the MPC database on one day, `created_at`), and a partition is rewritten
+whenever its rows change. The driver decides from metadata only (`index.json`
+of the export and one listing of the Google Cloud Storage JSON API with
+size, MD5 and time written of every partition file), downloads the new or
+changed partitions to `outputs/get_data/partitions_staging/`, merges them
+into `inputs/obs_sbn_X05_full.parquet` by `id` (upsert + delete), checks the
+rows of every day against `index.json`, and deletes the partition files.
+Their metadata is kept in `outputs/get_data/rubin_partitions.json` (Appendix
+A.14). It also writes `inputs/obs_sbn_X05_dedup.parquet` (A.1b) and updates
+MPCORB when the MPC ETag or size changed. `DOWNLOAD = True` at the top of
+the driver writes the inputs; `False` only prints what would change.
+
 Column schemas: Appendix A.1–A.2b (inputs), A.3–A.6 (crossmatches / orbits /
 classification / states / mois) and A.4b (`classification.csv`).
 
@@ -166,6 +189,7 @@ file named `photometry.*`.
 | Order | Stage | Upstream (exact paths) | Writes |
 |------:|-------|------------------------|--------|
 | 0 | seed | external downloads for early drivers (`crossmatches` / `orbits` / `states` / `mois`; see **Getting the data** above) | `inputs/obs_sbn_X05_full.parquet`, `inputs/mpcorb_extended.dat.gz`, `inputs/kernels/naif0012.tls`, `inputs/kernels/gm_de440.tpc`, `inputs/kernels/de440s.bsp` |
+| 0 | `get_data` | Asteroid Institute bucket (`index.json`, daily partitions, GCS JSON API), MPC (`mpcorb_extended.dat.gz`), `inputs/obs_sbn_X05_full.parquet` | `inputs/obs_sbn_X05_full.parquet`, `inputs/obs_sbn_X05_dedup.parquet`, `inputs/mpcorb_extended.dat.gz`, `outputs/get_data/rubin_partitions.json`, `mpcorb_source.json`, `get_data.log` |
 | 1 | `crossmatches` | `inputs/obs_sbn_X05_full.parquet`, `inputs/mpcorb_extended.dat.gz`, MPC Identifier API | `outputs/crossmatches/crossmatches.csv`, `mpc_query_identifier.json`, `crossmatches.log` |
 | 2 | `orbits` | `outputs/crossmatches/crossmatches.csv`, `inputs/mpcorb_extended.dat.gz` | `outputs/orbits/orbits.csv`, `orbits.log` |
 | 3 | `classification` | `outputs/orbits/orbits.csv` | `outputs/classification/classification.csv`, `classification_figures/orbital_distribution.webp`, `classification.log` |
@@ -180,6 +204,10 @@ file named `photometry.*`.
 
 `crossmatches`, `orbits`, `classification`, `states`, `mois` and `mocs` have drivers.
 Column schemas still apply (Appendix A).
+
+`get_data` is the only driver that writes to `inputs/`: its products are
+the raw inputs of the other stages. Its own files (manifest, MPCORB source
+record, log) stay in `outputs/get_data/`.
 
 `taxonomies` runs after `solutions` and before `mvroc`. Until `solutions.py` has run over the full
 catalogue, `solutions.csv` is completed with simulated rows (colors of the
@@ -205,10 +233,28 @@ written by `solutions.py`.
 ### Example chain
 
 ```text
-inputs → crossmatches → orbits → classification → states → mois
+get_data (inputs) → crossmatches → orbits → classification → states → mois
   → periodograms → foldings → mocs → solutions → taxonomies
   → mvroc
 ```
+
+**`get_data.py`** reads the public sources (no web scraping: `index.json`
+of the Asteroid Institute export, the GCS JSON API, HTTP HEAD of the MPC
+file) and writes:
+
+- `inputs/obs_sbn_X05_full.parquet` (exact copy of the export, updated from
+  the daily partitions by `id`; written to `.tmp`, validated, then renamed)
+- `inputs/obs_sbn_X05_dedup.parquet` (without duplicated detections)
+- `inputs/mpcorb_extended.dat.gz` (only when the MPC published a new one)
+- `outputs/get_data/rubin_partitions.json` (metadata of the merged partitions)
+- `outputs/get_data/mpcorb_source.json` (ETag and size of the local MPCORB)
+- `outputs/get_data/get_data.log`
+
+Partition files are downloaded to `outputs/get_data/partitions_staging/`
+and deleted after the merge. Without a manifest (first run, or after
+`outputs/` was cleaned) only the partitions written after the newest
+`created_at` / `updated_at` of the local copy are downloaded. Without a
+local copy, the full export is downloaded once.
 
 **`crossmatches.py`** reads `inputs/obs_sbn_X05_full.parquet` and
 `inputs/mpcorb_extended.dat.gz` (plus the MPC Designation Identifier API for
@@ -324,6 +370,7 @@ The shared helpers are `mvroc_common.py`. `mvroc.py` is the catalogue driver.
 
 ```bash
 cd pipeline
+python get_data.py all
 python crossmatches.py all
 python orbits.py all
 python states.py all
@@ -531,6 +578,7 @@ One positional argument only:
 python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | python <stage>.py all
 ```
 
+`get_data.py` accepts only `all` (it updates whole input files).
 `periodograms.py` and `foldings.py` also accept `all quiet`. The terminal
 then prints only the asteroid banner and the elapsed line
 (`elapsed`, progress, ok, fail). The log keeps the full text.
@@ -604,6 +652,12 @@ every object that meets the quality cuts (Nobs >= 100, present in
 `states.parquet`, and not a comet). The file is written to
 `mois.parquet.tmp` and then renamed. A single provid only prints the
 decision.
+
+`get_data.py all` rewrites `inputs/obs_sbn_X05_full.parquet` only when a
+partition changed: the merged table is written to
+`obs_sbn_X05_full.parquet.tmp`, checked (unique ids, rows of every day equal
+to `index.json`) and then renamed; the manifest is written last. A failed
+run leaves the input and the manifest as they were.
 
 **Schema guard.** Never append to (or merge with) a file written with other
 columns: CSV stages call `mv.check_results_header(RESULTS_CSV,
@@ -807,7 +861,24 @@ observation schema (~90 columns). Photometric stages care about:
 | `stn` | Observatory code (`X05`) |
 
 Download: **Getting the data** (section 2) — `make get_gdrive_data`
-(optional public refresh: `make get_public_data`).
+(optional public refresh: `make get_public_data`). Updated by `get_data.py`,
+which keeps it an exact copy of the remote export (duplicates included).
+
+---
+
+### A.1b `inputs/obs_sbn_X05_dedup.parquet`
+
+Written by `get_data.py`. Same columns as A.1 plus `dup_hash`, without
+duplicated detections: rows with the same `obstime` (rounded to 10 ms),
+`ra` and `dec` (rounded to 1e-4 deg, about 0.36 arcsec) and `band` are one
+detection submitted twice under two ids. In each group the kept row is the
+one with a designation (`permid` or `provid`), then the latest
+`created_at`, then the highest `id`.
+
+| Column | Meaning |
+|--------|---------|
+| A.1 columns | As in `obs_sbn_X05_full.parquet` |
+| `dup_hash` | uint64 hash of the rounded `obstime`, `ra`, `dec` and `band` |
 
 ---
 
@@ -1133,6 +1204,31 @@ asteroid. `mvroc.csv` is rewritten on every run.
 | taxonomy columns | Every `taxonomies.csv` column except `provid` and `solution_id` |
 
 Also written: `outputs/mvroc/mvroc.log` — mirrored stdout.
+
+---
+
+### A.14 `outputs/get_data/rubin_partitions.json`
+
+Manifest written by `get_data.py` after every merge: the metadata of the
+partitions now contained in `inputs/obs_sbn_X05_full.parquet`. The next run
+compares it with the remote metadata. It is ignored (first-run rule) when
+`merged_rows` differs from the rows of the local copy.
+
+| Key | Meaning |
+|-----|---------|
+| `synced_at` | Time of the merge (UTC) |
+| `index_last_updated` | `last_updated` of the `index.json` used |
+| `merged_file`, `merged_rows` | Local copy and its number of rows |
+| `partitions` | One entry per day `YYYY-MM-DD` |
+| `partitions.<day>.num_observations` | Rows of the partition (`index.json`) |
+| `partitions.<day>.earliest_obstime`, `latest_obstime` | Observation time range |
+| `partitions.<day>.generation` | Id of the `parquet_generations/<id>/` folder |
+| `partitions.<day>.files` | `uri`, `size`, `md5` (base64) and `updated` (time written) of each parquet file |
+
+Also written under `outputs/get_data/`:
+
+- `mpcorb_source.json` — URL, size, ETag and Last-Modified of the downloaded MPCORB
+- `get_data.log` — mirrored stdout
 
 -----
 [MVROC Team](https://github.com/seap-udea/MVROC) (2026-present)

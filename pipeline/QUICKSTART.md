@@ -61,10 +61,46 @@ ls -lh inputs/
 ls -lh outputs/mois/ outputs/states/
 ```
 
+### Update the inputs: `get_data.py`
+
+Stage 0 of the pipeline. It keeps the raw inputs up to date with their
+public sources, without downloading the 1 GB Rubin export again:
+
+```bash
+python get_data.py all
+```
+
+- **Rubin observations** (`inputs/obs_sbn_X05_full.parquet`). The Asteroid
+  Institute export is also published as daily partitions (rows that entered
+  the MPC database on one day, `created_at`), and a partition is rewritten
+  whenever its rows change. The driver reads only metadata to decide: the
+  `index.json` manifest of the export and one listing of the Google Cloud
+  Storage JSON API (size, MD5 and time written of every partition file). It
+  compares them with `outputs/get_data/rubin_partitions.json`, downloads only
+  the new or changed partitions to a staging folder, merges them by `id`
+  (insert new rows, update changed rows, delete rows the MPC removed),
+  checks the rows of every day against `index.json`, and deletes the
+  partition files. The first run has no manifest: it downloads only the
+  partitions written after the newest `created_at` / `updated_at` of the
+  local copy.
+- **Deduplicated observations** (`inputs/obs_sbn_X05_dedup.parquet`). The
+  export keeps detections submitted twice (same time, position and band, two
+  ids). This copy drops them (`obstime` to 10 ms, `ra`, `dec` to 1e-4 deg,
+  `band`; column `dup_hash`), keeping the row with a designation, then the
+  latest `created_at`. `obs_sbn_X05_full.parquet` stays an exact copy of the
+  export.
+- **MPCORB extended** (`inputs/mpcorb_extended.dat.gz`). HTTP HEAD of the MPC
+  URL; downloaded only when the ETag or the size changed
+  (`outputs/get_data/mpcorb_source.json`).
+
+`DOWNLOAD = True` at the top of `get_data.py` writes the inputs. Set it to
+`False` to only print what would be updated. Without
+`inputs/obs_sbn_X05_full.parquet`, the full export is downloaded once.
+
 ### Optional: refresh public inputs
 
 Only when you want to **update** raw inputs from their public sources (not
-needed for a normal first setup):
+needed for a normal first setup; `get_data.py` above is the incremental way):
 
 ```bash
 make get_public_data    # re-fetch inputs/obs_sbn… + inputs/mpcorb…; kernels from Drive
@@ -93,7 +129,7 @@ give the Earth position used to compute geometry and absolute magnitude H.
 The pipeline is sequential. Each driver reads earlier outputs only.
 
 ```text
-inputs
+get_data (inputs)
   → crossmatches → orbits → classification → states → mois
   → periodograms → foldings → mocs → solutions → taxonomies
   → mvroc
@@ -101,6 +137,7 @@ inputs
 
 | Order | Stage | Driver today | Number objects | CPU time | Notes |
 |------:|-------|--------------|---------------:|----------|-------|
+| 0 | `get_data` | `get_data.py` | 556 partitions | 4.5 min first run, 0.0 min when up to date | updates `inputs/` from the Rubin export partitions and the MPC; see section 3 |
 | 1 | `crossmatches` | `crossmatches.py` | 300,992 | 10.9 min (2 ms/object) | needs obs + MPCORB (+ MPC API) |
 | 2 | `orbits` | `orbits.py` | 300,992 | 0.3 min (0.06 ms/object) | needs `crossmatches.csv` + MPCORB |
 | 3 | `classification` | `classification.py` | 300,992 | 0.2 min (0.04 ms/object) | needs `orbits.csv`; writes `orbit_class` and `classification_figures/orbital_distribution.webp` |
@@ -114,6 +151,8 @@ inputs
 | 11 | `mvroc` | `mvroc.py` | 739 | 0.8 min (65 ms/object) | last stage; joins each solution into `outputs/mvroc/mvroc.csv` |
 
 Number of objects and CPU time are for the data available in November 2026.
+`get_data` was timed on 28 December 2026 from a copy of the export of 2026-12-28:
+the first run downloaded 2 partitions (3.8 MB) and MPCORB (111 MB).
 The times come from the stage logs in `outputs/`. Classification was timed
 on 23 December 2026 with the same 300,992-object `orbits.csv`. The `mvroc`
 catalogue was timed the same day. Periodograms come from
@@ -155,11 +194,12 @@ number of objects in the table.
 
 ## 5. Run the available drivers
 
-One positional argument: a provid or `all`.
+One positional argument: a provid or `all` (`get_data.py` takes only `all`).
 
 Build the early stages for the whole catalogue (in this order):
 
 ```bash
+python get_data.py all
 python crossmatches.py all
 python orbits.py all
 python classification.py all
@@ -250,6 +290,7 @@ on every run. The shared pipeline helpers live in `mvroc_common.py`.
 - [ ] `make install`
 - [ ] `make get_gdrive_data`
 - [ ] `make get_public_data` (SPICE kernels into `inputs/kernels/`)
+- [ ] `python get_data.py all` (update the Rubin observations and MPCORB)
 - [ ] `python crossmatches.py all`, `python orbits.py all`,
       `python classification.py all`, `python states.py all`,
       `python mois.py all`
