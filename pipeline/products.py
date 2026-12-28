@@ -3,7 +3,7 @@
 
 Stage: products
 Upstream: mvroc (outputs/mvroc/mvroc.csv), classification, mois, mics,
-foldings figures and solutions figures
+dynamics, foldings figures and solutions figures
 Downstream: none; last stage
 
 Usage (always from the pipeline/ directory):
@@ -79,7 +79,8 @@ STATES_PARQUET = mv.STATES_PARQUET
 
 # --> Values the current pipeline cannot compute: the linked-object count of
 #     the example (current unique provid is one lower), earlier catalogue
-#     yields, the sparse-observation threshold, and the dynamics results.
+#     yields, the sparse-observation threshold, and the earlier Trojan and
+#     Hilda counts of the dynamical review.
 COUNT_CONSTANTS = {
     "NumSSObjects": "300,993\\xspace",
     "NumDense": "5,030\\xspace",
@@ -104,6 +105,8 @@ STALE_PRODUCTS = [
 MVROC_CSV = mc.RESULTS_CSV
 MOIS_PARQUET = mv.MOIS_PARQUET
 MICS_CSV = mv.MICS_CSV
+DYNAMICS_MOIS_CSV = "outputs/dynamics/dynamics_mois.csv"
+DYNAMICS_MICS_CSV = "outputs/dynamics/dynamics_mics.csv"
 FOLDING_FIGURES = "outputs/foldings/foldings_figures"
 SOLUTION_FIGURES = "outputs/solutions/solutions_figures"
 PUBLIC_FOLDING_FIGURES = f"{FIGURES_DIR}/folding_figures"
@@ -114,6 +117,8 @@ UPSTREAM_FILES = [
     mc.ORBITS_CSV,
     MOIS_PARQUET,
     MICS_CSV,
+    DYNAMICS_MOIS_CSV,
+    DYNAMICS_MICS_CSV,
     SOLUTIONS_CSV,
     TAXONOMIES_CSV,
     CROSSMATCHES_CSV,
@@ -1703,6 +1708,32 @@ def class_tokens(classes):
     return {token.strip() for token in str(classes).split(",") if token.strip()}
 
 
+def dynamics_counts(path):
+    """Count asteroids inside a resonance window and those that librate.
+
+    Parameters
+    ----------
+    path : str
+        dynamics_mois.csv or dynamics_mics.csv.
+
+    Returns
+    -------
+    tuple of int
+        Asteroids with a resonance window, and asteroids whose critical
+        argument librates.
+
+    Examples
+    --------
+    >>> dynamics_counts(DYNAMICS_MICS_CSV)[1] <= dynamics_counts(DYNAMICS_MICS_CSV)[0]
+    True
+    """
+    table = pd.read_csv(path)
+    resonance = table["resonance"].astype("string").str.strip()
+    in_window = resonance.notna() & ~resonance.isin(["", "nan", "None", "no_resonance"])
+    librating = table["state"].astype(str).str.strip() == "librating"
+    return int(in_window.sum()), int(librating.sum())
+
+
 def pipeline_counts(photometry):
     """Collect the LaTeX count macros of the current reduction.
 
@@ -1756,6 +1787,8 @@ def pipeline_counts(photometry):
     mic_classes = mc.sample_class_counts(classified, mic_provids)
     n_mic = len(mic_provids)
     n_mba = int(mic_classes.get("MBA", 0))
+    n_moi_resonant, n_moi_librating = dynamics_counts(DYNAMICS_MOIS_CSV)
+    n_mic_resonant, n_mic_librating = dynamics_counts(DYNAMICS_MICS_CSV)
 
     mic_sky = mois[mois["provid"].astype(str).isin(mic_provids)].copy()
     mic_sky["ra"] = pd.to_numeric(mic_sky["ra"], errors="coerce")
@@ -1825,6 +1858,10 @@ def pipeline_counts(photometry):
         "NumMCA": tex_int(int(mic_classes.get("MCA", 0))),
         "NumTNO": tex_int(int(mic_classes.get("TNO", 0))),
         "NumTJN": tex_int(int(mic_classes.get("TJN", 0))),
+        "NumMOIResonant": tex_int(n_moi_resonant),
+        "NumMOILibrating": tex_int(n_moi_librating),
+        "NumMICResonant": tex_int(n_mic_resonant),
+        "NumMICLibrating": tex_int(n_mic_librating),
         "NumMOITrojans": COUNT_CONSTANTS["NumMOITrojans"],
         "NumMOIHildas": COUNT_CONSTANTS["NumMOIHildas"],
         "NumMICHildas": COUNT_CONSTANTS["NumMICHildas"],
@@ -2649,6 +2686,8 @@ def mvroc_products():
         Orbital class of every matched object.
     outputs/mois/mois.parquet, outputs/mics/mics.csv
         MOI and MIC designations used by the histogram.
+    outputs/dynamics/dynamics_mois.csv, outputs/dynamics/dynamics_mics.csv
+        Resonance windows and libration states counted in the pipeline report.
     outputs/foldings/foldings_figures/
         Folding figures and their gallapp classification files.
     outputs/solutions/solutions_figures/

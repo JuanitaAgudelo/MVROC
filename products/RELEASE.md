@@ -1,6 +1,6 @@
 # MVROC release
 
-The latest catalogue release is [`releases/mvroc_20261227.csv`](releases/mvroc_20261227.csv), also reached as [`mvroc_latest.csv`](mvroc_latest.csv). This file summarises the reduction of 27 December 2026.
+The latest catalogue release is [`releases/mvroc_20261228.csv`](releases/mvroc_20261228.csv), also reached as [`mvroc_latest.csv`](mvroc_latest.csv). This file summarises the reduction of 28 December 2026.
 
 ## Yields
 
@@ -24,7 +24,7 @@ The catalogue table has 1,250 rows, one per rotation solution, covering the 861 
 
 ## Sample
 
-The current release contains 1,250 solutions of 861 asteroids and 178 columns. The measurements run from 2025-04-22 to 2026-04-10. Each asteroid has between 100 and 769 measurements (median 337). The sample contains 287,926 measurements in all. 506 asteroids are numbered. An orbit and a rotation period are filled for every asteroid. `H_r` is filled for 861 asteroids. `g-r` is filled for 1,249 solutions. A taxonomic class other than `no data` is filled for 219 solutions.
+The current release contains 1,250 solutions of 861 asteroids and 182 columns. The measurements run from 2025-04-22 to 2026-04-10. Each asteroid has between 100 and 769 measurements (median 337). The sample contains 287,926 measurements in all. 506 asteroids are numbered. An orbit and a rotation period are filled for every asteroid. `H_r` is filled for 861 asteroids. `g-r` is filled for 1,249 solutions. A taxonomic class other than `no data` is filled for 219 solutions.
 
 The mean in each band is the average number of measurements among asteroids with at least one measurement in that band. The last row is the mean of `n_obs`.
 

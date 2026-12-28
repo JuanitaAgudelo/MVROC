@@ -11,7 +11,7 @@
 | FracCrossMatch | 98.58 |
 | RASky | 187 |
 | DecSky | +3 |
-| ReductionDate | 27 December 2026 |
+| ReductionDate | 28 December 2026 |
 | NumObsRows | 8,078,546 |
 | NumNoProvID | 114,744 |
 | NumRubin | 300,992 |
@@ -55,6 +55,10 @@
 | NumMCA | 6 |
 | NumTNO | 2 |
 | NumTJN | 2 |
+| NumMOIResonant | 584 |
+| NumMOILibrating | 238 |
+| NumMICResonant | 38 |
+| NumMICLibrating | 7 |
 | NumMOITrojans | 147 |
 | NumMOIHildas | 40 |
 | NumMICHildas | 3 |
