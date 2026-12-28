@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Mean-motion resonance state of every MIC asteroid.
+"""Mean-motion resonance state of the MOI or the MIC asteroids.
 
 Stage: dynamics
-Upstream: mics (outputs/mics/mics.csv), orbits (outputs/orbits/orbits.csv)
+Upstream: mois (outputs/mois/mois.parquet), mics (outputs/mics/mics.csv),
+orbits (outputs/orbits/orbits.csv)
 Downstream: mvroc (flag_resonant is not joined into mvroc.csv yet)
 
 Usage (always from the pipeline/ directory):
 
+    python dynamics.py mois
+    python dynamics.py mics
+    python dynamics.py mois force
+    python dynamics.py mics force
     python dynamics.py "1981 US22"
     python dynamics.py 1981_US22
     python dynamics.py all
     python dynamics.py "1981 US22" force
     python dynamics.py all force
+
+`mois` reads every MOI. `mics` and `all` read every MIC.
 
 An asteroid is integrated when its semimajor axis falls inside one of the
 windows of RESONANCES. The asteroids (test particles) start from the MPC
@@ -25,10 +32,11 @@ librates when it never visits some arc wider than GAP_MIN_DEG, and
 circulates otherwise. A circulation slower than the integration time is
 therefore also reported as librating.
 
-Writes outputs/dynamics/dynamics.csv (one row per asteroid, with
-flag_resonant), outputs/dynamics/libration_states/<resonance>.csv, one sigma
-figure per integrated asteroid and outputs/dynamics/dynamics.log. Needs a
-network connection to JPL Horizons for the planets.
+Writes outputs/dynamics/dynamics_mois.csv or
+outputs/dynamics/dynamics_mics.csv (one row per asteroid, with
+flag_resonant), the matching libration_states_<sample>/<resonance>.csv, one
+sigma figure per integrated asteroid and outputs/dynamics/dynamics.log.
+Needs a network connection to JPL Horizons for the planets.
 """
 
 import os
@@ -46,11 +54,12 @@ import mvroc_common as mv
 # Dynamics parameters
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/dynamics"
-RESULTS_CSV = f"{OUT_DIR}/dynamics.csv"
+RESULTS_CSV = f"{OUT_DIR}/dynamics_mics.csv"
 LOG_FILE = f"{OUT_DIR}/dynamics.log"
-STATES_DIR = f"{OUT_DIR}/libration_states"
+STATES_DIR = f"{OUT_DIR}/libration_states_mics"
 FIG_DIR = f"{OUT_DIR}/dynamics_figures"
-MICS_CSV = mv.MICS_CSV  # objects
+MICS_CSV = mv.MICS_CSV  # MIC objects
+MOIS_PARQUET = mv.MOIS_PARQUET  # MOI objects
 ORBITS_CSV = mv.ORBITS_CSV  # their elements (au, deg, TDB epoch)
 ORBIT_COLUMNS = ["epoch_tdb", "a", "e", "incl", "node", "peri", "M"]
 
@@ -221,7 +230,7 @@ def make_row(provid, orbit, key, state, gap=np.nan):
 
 
 def save_rows(rows, replace):
-    """Write rows to dynamics.csv.
+    """Write rows to the dynamics table of the current sample.
 
     Parameters
     ----------
@@ -244,7 +253,7 @@ def save_rows(rows, replace):
 
 
 def write_libration_states(key):
-    """Rewrite the libration_states table of one resonance from dynamics.csv.
+    """Rewrite the libration table of one resonance from the current sample.
 
     Parameters
     ----------
@@ -391,7 +400,7 @@ def mvroc_dynamics_resonance(key, asteroids, qplot=True):
     Returns
     -------
     list of dict
-        Rows of dynamics.csv.
+        Rows of the dynamics table of the current sample.
     """
     cfg = RESONANCES[key]
     sim = build_simulation(cfg["planets"], asteroids)
@@ -417,6 +426,48 @@ def mvroc_dynamics_resonance(key, asteroids, qplot=True):
 # ---------------------------------------------------------------------------
 # Dynamics driver
 # ---------------------------------------------------------------------------
+def read_dynamics_cli(args):
+    """Sample, optional provid and force flag from the command line.
+
+    Parameters
+    ----------
+    args : list of str
+        Arguments after the script name.
+
+    Returns
+    -------
+    tuple or None
+        (sample, provid, force). sample is mois or mics. provid is None
+        for a full sample. all selects the MIC sample. None when the
+        arguments are not one target with an optional force flag.
+
+    Examples
+    --------
+    >>> read_dynamics_cli(["mois"])
+    ('mois', None, False)
+    >>> read_dynamics_cli(["mics", "force"])
+    ('mics', None, True)
+    >>> read_dynamics_cli(["all"])
+    ('mics', None, False)
+    """
+    force = False
+    rest = []
+    for arg in args:
+        if arg.lower() == "force":
+            force = True
+        else:
+            rest.append(arg)
+    if len(rest) != 1:
+        return None
+    target = rest[0]
+    low = target.lower()
+    if low in ("mois", "mics"):
+        return low, None, force
+    if low == "all":
+        return "mics", None, force
+    return "mics", target.replace("_", " "), force
+
+
 def mvroc_dynamics():
     """Classify the resonance state of catalogue asteroids.
 
@@ -430,24 +481,31 @@ def mvroc_dynamics():
     ------------
     Exactly one positional argument:
 
-    * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
-    * all - every asteroid of mics.csv
+    * mois - every asteroid of mois.parquet, written to dynamics_mois.csv
+    * mics - every asteroid of mics.csv, written to dynamics_mics.csv
+    * all - same sample and table as mics
+    * provid - one MIC name, e.g. "1981 US22" or 1981_US22
 
-    Optional flag: force. Without it, asteroids already in dynamics.csv are
-    skipped; all force starts dynamics.csv again.
+    Optional flag: force. Without it, asteroids already in the sample table
+    are skipped; mois force or mics force starts that table again.
 
     Inputs
     ------
+    outputs/mois/mois.parquet
+        MOI objects (column provid), for the mois sample.
     outputs/mics/mics.csv
-        Objects (column provid).
+        MIC objects (column provid), for the mics sample.
     outputs/orbits/orbits.csv
         Elements of each object, joined by provid_vro.
 
     Outputs
     -------
-    outputs/dynamics/dynamics.csv
-        One row per asteroid. flag_resonant is 1 when sigma librates.
-    outputs/dynamics/libration_states/<resonance>.csv
+    outputs/dynamics/dynamics_mois.csv
+        One row per MOI. flag_resonant is 1 when sigma librates.
+    outputs/dynamics/dynamics_mics.csv
+        One row per MIC.
+    outputs/dynamics/libration_states_mois/<resonance>.csv
+    outputs/dynamics/libration_states_mics/<resonance>.csv
         provid and state of the asteroids of each window.
     outputs/dynamics/dynamics_figures/<provid>_dynamics.webp
         sigma against time of each integrated asteroid.
@@ -458,23 +516,31 @@ def mvroc_dynamics():
     -------
     None
     """
-    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    parsed = read_dynamics_cli([arg.strip() for arg in sys.argv[1:]])
     if parsed is None:
-        print('Usage: python dynamics.py "<provid>" | python dynamics.py all [force]')
+        print(
+            "Usage: python dynamics.py mois | python dynamics.py mics | "
+            'python dynamics.py "<provid>"'
+        )
         raise SystemExit(2)
-    target, force = parsed
-    if target.lower() != "all":
-        target = target.replace("_", " ")
+    sample, provid, force = parsed
+    whole = provid is None
+
+    global RESULTS_CSV, STATES_DIR
+    RESULTS_CSV = f"{OUT_DIR}/dynamics_{sample}.csv"
+    STATES_DIR = f"{OUT_DIR}/libration_states_{sample}"
 
     os.makedirs(STATES_DIR, exist_ok=True)
     os.makedirs(FIG_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
-    if not os.path.isfile(MICS_CSV):
+    upstream = MOIS_PARQUET if sample == "mois" else MICS_CSV
+    if not os.path.isfile(upstream):
+        stage = "mois" if sample == "mois" else "mics"
         raise SystemExit(
-            f"Missing upstream mics CSV: {MICS_CSV}\n"
-            "Run the mics stage first (python mics_OI.py all)."
+            f"Missing upstream {stage} table: {upstream}\n"
+            f"Run the {stage} stage first."
         )
     if not os.path.isfile(ORBITS_CSV):
         raise SystemExit(
@@ -482,21 +548,24 @@ def mvroc_dynamics():
             "Run the orbits stage first (python orbits.py all)."
         )
 
-    rebuild = force and target.lower() == "all"
+    rebuild = force and whole
     replace = force and not rebuild
     if rebuild:
         pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
     mv.prepare_results_csv(RESULTS_CSV, RESULTS_COLUMNS)
-    print(f"Output: {OUT_DIR}")
+    print(f"Output: {RESULTS_CSV}")
     print(f"Log: {LOG_FILE}")
-    print(f"Upstream: {MICS_CSV}, {ORBITS_CSV}")
+    print(f"Upstream: {upstream}, {ORBITS_CSV}")
 
-    provids = pd.read_csv(MICS_CSV, usecols=["provid"])["provid"]
-    provids = provids.drop_duplicates().tolist()
-    if target.lower() != "all":
-        if target not in provids:
-            raise SystemExit(f"Provid not found in {MICS_CSV}: {target}")
-        provids = [target]
+    if sample == "mois":
+        provids = pd.read_parquet(MOIS_PARQUET, columns=["provid"])["provid"]
+    else:
+        provids = pd.read_csv(MICS_CSV, usecols=["provid"])["provid"]
+    provids = provids.astype(str).drop_duplicates().tolist()
+    if not whole:
+        if provid not in provids:
+            raise SystemExit(f"Provid not found in {upstream}: {provid}")
+        provids = [provid]
 
     done = mv.provids_in_outputs(RESULTS_CSV)
     pending = [p for p in provids if force or p not in done]
@@ -509,14 +578,14 @@ def mvroc_dynamics():
     keys = orbits["a"].map(find_resonance)
     outside = orbits[keys.isna()]
     print(f"{len(provids)} asteroids, "
-          f"{len(provids) - len(pending)} already in dynamics.csv")
+          f"{len(provids) - len(pending)} already in {os.path.basename(RESULTS_CSV)}")
     print(f"{len(orbits) - len(outside)} to integrate, "
           f"{len(outside)} outside every resonance window")
 
     t0 = time.perf_counter()
     rows = [make_row(p, orbit, None, "no_window") for p, orbit in outside.iterrows()]
     save_rows(rows, replace)
-    if target.lower() != "all":
+    if not whole:
         for row in rows:
             print(f"{row['provid']}: a = {row['a']:.4f} au, no resonance window")
 
@@ -529,7 +598,7 @@ def mvroc_dynamics():
                 # Saved right away, so a later failure keeps finished work.
                 save_rows(mvroc_dynamics_resonance(key, batch), replace)
             print(f"  elapsed: {(time.perf_counter() - t0) / 60.0:.1f} m")
-        if target.lower() == "all" or len(asteroids):
+        if whole or len(asteroids):
             write_libration_states(key)
 
     results = pd.read_csv(RESULTS_CSV)
@@ -537,7 +606,7 @@ def mvroc_dynamics():
     print(f"Failed (no orbital elements): {len(failed)}")
     if failed:
         print(failed[:20])
-    print(f"In dynamics.csv: {len(results)} asteroids, "
+    print(f"In {os.path.basename(RESULTS_CSV)}: {len(results)} asteroids, "
           f"{int(results['flag_resonant'].sum())} in resonance")
     print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
     sys.stdout = sys.__stdout__

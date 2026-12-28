@@ -201,6 +201,17 @@ These values belong to the asteroid and are repeated on every solution. The esti
 | `D_km` | km | Diameter from `H_V` and `p_V`. |
 | `D_km_min`, `D_km_max` | km | Diameter range from the albedo bounds and the error of `H_V`. |
 
+### Dynamics
+
+These values belong to the asteroid and are repeated on every solution. They come from `dynamics_mics.csv`. An asteroid outside every resonance window has `resonance = no_resonance` and `state = no_state`.
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `resonance` | | Resonance window, for example `jupiter_3_1` or `earth_coorbitals`. `no_resonance` when the asteroid is outside every window. |
+| `state` | | `librating`, `circulating` or `no_state`. |
+| `max_gap_deg` | deg | Widest arc never visited by the critical argument. NaN for `no_state`. |
+| `t_max_yr` | yr | Integration time of the resonance window. NaN for `no_state`. |
+
 ### Literature
 
 These values belong to the asteroid and are repeated on every solution. A missing property is NaN.

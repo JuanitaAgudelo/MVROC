@@ -4,7 +4,8 @@
 Stage: mvroc
 Upstream: outputs/solutions/solutions.csv, outputs/remics/remics.csv,
 outputs/taxonomies/taxonomies.csv, outputs/shapefits/shapefits.csv,
-outputs/sizes/sizes.csv, outputs/mics/mics.csv,
+outputs/sizes/sizes.csv, outputs/dynamics/dynamics_mics.csv,
+outputs/mics/mics.csv,
 outputs/periodograms/periodograms.csv, outputs/orbits/orbits.csv,
 outputs/classification/classification.csv,
 outputs/crossmatches/crossmatches.csv, outputs/legacy/legacy.csv,
@@ -22,8 +23,9 @@ One row per retained rotation solution. Object fields are repeated on every
 solution of that asteroid: identifiers, observation summary, mean absolute
 magnitude in each band, the orbit used, and the orbital class. The row then
 carries the photometric solution, the quality score and the use band, the
-taxonomic result, the shape fits and the size estimate. Literature
-properties of the same asteroid are stored as sbdb_* and g2026_*. The
+taxonomic result, the shape fits, the size estimate and the resonance
+state. Literature properties of the same asteroid are stored as sbdb_*
+and g2026_*. The
 catalogue column Q is the aphelion. The remics quality score is stored as
 Q_quality, and the use band is stored as band.
 mvroc.csv is rewritten on every run. The catalogue stage writes only that
@@ -57,6 +59,7 @@ REMICS_CSV = "outputs/remics/remics.csv"
 TAXONOMIES_CSV = "outputs/taxonomies/taxonomies.csv"
 SHAPEFITS_CSV = "outputs/shapefits/shapefits.csv"
 SIZES_CSV = "outputs/sizes/sizes.csv"
+DYNAMICS_CSV = "outputs/dynamics/dynamics_mics.csv"
 MICS_CSV = mv.MICS_CSV
 PERIODOGRAMS_CSV = "outputs/periodograms/periodograms.csv"
 ORBITS_CSV = mv.ORBITS_CSV
@@ -86,6 +89,7 @@ SHAPE_COLUMNS = [
 SIZE_COLUMNS = [col for col in sz.RESULTS_COLUMNS if col != "provid"]
 # remics.csv calls the quality score Q. Catalogue Q is already the aphelion.
 REMICS_COLUMNS = ["Q_quality", "band"]
+DYNAMICS_COLUMNS = ["resonance", "state", "max_gap_deg", "t_max_yr"]
 
 RESULTS_COLUMNS = [
     "provid",
@@ -110,7 +114,7 @@ RESULTS_COLUMNS = [
     "votes_dem",
     "n_series_dem",
     "bands_dem",
-] + SOLUTION_COLUMNS + REMICS_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + LEGACY_COLUMNS
+] + SOLUTION_COLUMNS + REMICS_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + DYNAMICS_COLUMNS + LEGACY_COLUMNS
 
 UPSTREAM_FILES = [
     SOLUTIONS_CSV,
@@ -118,6 +122,7 @@ UPSTREAM_FILES = [
     TAXONOMIES_CSV,
     SHAPEFITS_CSV,
     SIZES_CSV,
+    DYNAMICS_CSV,
     MICS_CSV,
     PERIODOGRAMS_CSV,
     ORBITS_CSV,
@@ -201,6 +206,31 @@ def observation_summary(photometry):
             )
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def dynamics_table():
+    """Resonance state of each MIC asteroid.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns provid, resonance, state, max_gap_deg and t_max_yr.
+        An asteroid outside every resonance window has resonance
+        no_resonance and state no_state.
+
+    Examples
+    --------
+    >>> set(dynamics_table()["state"]) <= {"circulating", "librating", "no_state"}
+    True
+    """
+    table = pd.read_csv(DYNAMICS_CSV)
+    table["provid"] = table["provid"].astype(str)
+    table = table.drop_duplicates("provid", keep="last")
+    resonance = table["resonance"].astype("string").str.strip()
+    missing = resonance.isna() | resonance.isin(["", "nan", "None"])
+    table["resonance"] = resonance.mask(missing, "no_resonance")
+    table["state"] = table["state"].replace({"no_window": "no_state"})
+    return table[["provid"] + DYNAMICS_COLUMNS]
 
 
 def legacy_table():
@@ -391,6 +421,7 @@ def catalogue_rows(objects, provids=None):
         how="left",
     )
     catalogue = catalogue.merge(sizes, on="provid", how="left")
+    catalogue = catalogue.merge(dynamics_table(), on="provid", how="left")
     missing = [col for col in RESULTS_COLUMNS if col not in catalogue.columns]
     if missing:
         raise SystemExit(f"Catalogue is missing columns: {missing}")
@@ -517,9 +548,9 @@ def mvroc_mvroc():
 
     Must be launched from the pipeline/ directory.
     Stage: mvroc
-    Upstream: solutions, remics, taxonomies, shapefits, sizes, mics,
-    periodograms, orbits, classification, crossmatches, legacy and MOI
-    photometry
+    Upstream: solutions, remics, taxonomies, shapefits, sizes, dynamics,
+    mics, periodograms, orbits, classification, crossmatches, legacy and
+    MOI photometry
     Downstream: products
 
     Command-line
@@ -550,6 +581,8 @@ def mvroc_mvroc():
         Contact-binary and ellipsoid fit of each solution.
     outputs/sizes/sizes.csv
         H_V, albedo and diameter of each MIC asteroid.
+    outputs/dynamics/dynamics_mics.csv
+        Resonance window, libration state, widest gap and integration time.
     outputs/mics/mics.csv, outputs/periodograms/periodograms.csv
         MIC selection and democratic period search.
     outputs/orbits/orbits.csv, outputs/classification/classification.csv
