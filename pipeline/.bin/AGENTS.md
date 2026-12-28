@@ -6,8 +6,8 @@ diverge, prefer the code and then update this file:
 - `pipeline/PATTERN.md` — layout, stages, data download, column schemas
 - `pipeline/mvroc_common.py` — shared helpers
 - `pipeline/crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
-  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`,
-  `mvroc.py` — reference drivers
+  `periodograms.py`, `foldings.py`, `mics_OI.py`, `solutions.py`, `taxonomies.py`,
+  `shapefits.py`, `sizes.py`, `mvroc.py` — reference drivers
 
 ---
 
@@ -56,8 +56,8 @@ Stage order (see `PATTERN.md` section 3):
 
 ```text
 inputs → crossmatches → orbits → classification → states → mois
-  → periodograms → foldings → mocs → solutions → taxonomies
-  → mvroc
+  → periodograms → foldings → mics → solutions → taxonomies
+  → shapefits → sizes → mvroc
 ```
 
 If a historical procedure mixes several steps, split into thin drivers along
@@ -82,7 +82,7 @@ Without `make`: `python -m pip install -r .bin/requirements.txt`,
 SPICE kernels for `states.py` (`naif0012.tls`, `gm_de440.tpc`, `de440s.bsp`)
 are downloaded by `make get_public_data` into `inputs/kernels/`.
 
-Details: `PATTERN.md` (**Getting the data**) and `QUICKSTART.md`.
+Details: `PATTERN.md` (**Getting the data**) and `README.md`.
 
 ---
 
@@ -107,7 +107,7 @@ RESULTS_COLUMNS = [...]
 
 Shared path constants live in `mvroc_common.py` (`INPUTS`, `OUTPUTS`,
 `OBSERVATIONS_PARQUET`, `MPCORB_DAT`, `KERNELS`, `MOIS_PARQUET`,
-`STATES_PARQUET`, `CROSSMATCHES_CSV`, `ORBITS_CSV`, `MOCS_CSV`, …).
+`STATES_PARQUET`, `CROSSMATCHES_CSV`, `ORBITS_CSV`, `MICS_CSV`, …).
 
 ---
 
@@ -132,7 +132,7 @@ Figure stems:
 | classification | `outputs/classification/classification_figures/orbital_distribution.webp` |
 | periodograms | `outputs/periodograms/periodograms_figures/<provid>_periodogram.webp` |
 | foldings | `outputs/foldings/foldings_figures/<provid>_folding.webp` |
-| solutions | `outputs/solutions/solutions_figures/<provid>_solution.webp` |
+| solutions | `outputs/solutions/solutions_figures/<provid>_S<solution_id>_solution.webp` |
 | taxonomies | `outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp` |
 
 ---
@@ -189,10 +189,12 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
   (`flag_updated = 1`)
 - Exception: `mois.parquet` is a filtered observation subset; `mois.py all`
   rewrites it. A single provid only prints the quality decision.
-- Exception: `mocs.csv` is rebuilt from the gallapp classification;
-  `mocs_OI.py all` rewrites it. A single provid only prints the MOC decision.
+- Exception: `mics.csv` is rebuilt from the gallapp classification;
+  `mics_OI.py all` rewrites it. A single provid only prints the MIC decision.
 - Exception: `mvroc.csv` is the catalogue join; `mvroc.py` rewrites it every
   run. A single provid replaces the rows of that asteroid.
+- Exception: `legacy.csv` is the literature table of the MOI; `legacy.py all`
+  rewrites it. A single provid only prints the rows of that object.
 - Schema guard: call `mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)`
   at start so rows are never appended under an old header
 

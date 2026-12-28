@@ -1,12 +1,24 @@
 [
 	{
-		"id": "medellin",
-	        "title": "Medellin VRO Catalogue (MVROC)",
-		"path": "pipeline/figures/",
+		"id": "solutions",
+	        "title": "MOC - Solutions",
+		"path": "products/figures/solution_figures/",
 		"start_with": null,
 		"configuration": {
 			"preview": true,
-			"grid": true
+			"grid": true,
+			"multi": true
+		}
+	},
+	{
+		"id": "foldings",
+	        "title": "MOI - Foldings",
+		"path": "products/figures/folding_figures/",
+		"start_with": null,
+		"configuration": {
+			"preview": true,
+			"grid": true,
+			"multi": true
 		}
 	}
 ]

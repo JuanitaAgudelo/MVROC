@@ -3,7 +3,7 @@
 
 Stage: foldings
 Upstream: periodograms (outputs/periodograms/periodograms.csv)
-Downstream: shapefit
+Downstream: mics
 
 Usage (always from the pipeline/ directory):
 
@@ -11,14 +11,23 @@ Usage (always from the pipeline/ directory):
     python foldings.py 1981_US22
     python foldings.py all
     python foldings.py all quiet
+    python foldings.py all data
+    python foldings.py all data quiet
+    python foldings.py all force
 
 Upstream: periodograms (and through it crossmatches, orbits, states, mois).
 Reads photometry via mv.load_moi_photometry() and voted periods from
 outputs/periodograms/periodograms.csv. Writes outputs/foldings/:
-foldings.csv, foldings_figures/*_folding.webp and foldings.log. With
-all quiet the terminal shows only the asteroid name and the elapsed line;
-the log keeps the full text. One CSV row per plotted two-peak solution,
-with color columns at the end.
+foldings.csv, foldings_figures/*_folding.webp, foldings_data and
+foldings.log. With all quiet the terminal shows only the asteroid name
+and the elapsed line; the log keeps the full text. One CSV row per
+plotted two-peak solution, with color columns at the end. Each plotted
+solution also gets one data file with the color-corrected H and the
+rotation phase. The data mode writes only those files, from the periods
+already stored in foldings.csv. It does not rewrite foldings.csv, the
+figures, or the gallapp classification. `force` repeats an asteroid already
+listed in foldings.csv and replaces its rows, figure and data files. The
+gallapp classification is left as it is.
 """
 
 import os
@@ -38,10 +47,12 @@ import mvroc_common as mv
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/foldings"
 FIG_DIR = f"{OUT_DIR}/foldings_figures"
+DATA_DIR = f"{OUT_DIR}/foldings_data"
 QUIET = False  # all quiet: terminal shows only name and elapsed
 RESULTS_CSV = f"{OUT_DIR}/foldings.csv"
 LOG_FILE = f"{OUT_DIR}/foldings.log"
 UPSTREAM_CSV = "outputs/periodograms/periodograms.csv"
+DATA_COLUMNS = ["phase", "H", "H_err", "filt"]
 
 PERIODS_H = (0.5 / 60, 24)
 ALIAS_P_MIN_H = 2.0
@@ -869,15 +880,14 @@ def mvroc_folding_plot(
     return path
 
 # ---------------------------------------------------------------------------
-# Science: one asteroid
+# Folding data files
 # ---------------------------------------------------------------------------
-def mvroc_folding_asteroid(df, provid, candidates, qplot=True):
-    """Fit a two-peak multiband model at each voted period; keep the best.
+def prepare_folding_frame(df, provid):
+    """Build the multiband photometry used by the two-peak fold.
 
-    Candidates come from the democratic vote (upstream periodograms). Each is
-    tagged if it lands on a campaign alias. Only non-alias two-peak models can
-    be adopted. u is left out of the joint fit. One CSV row is written per
-    plotted two-peak solution (selected plus the other panels).
+    u is left out. Magnitude outliers are rejected in each filter.
+    The reference filter is r when that band has data; otherwise it is
+    the band with the most points.
 
     Parameters
     ----------
@@ -885,34 +895,19 @@ def mvroc_folding_asteroid(df, provid, candidates, qplot=True):
         Full MOI photometry from mv.load_moi_photometry.
     provid : str
         Asteroid name.
-    candidates : list of dict
-        Merged vote frequencies with keys freq and labels.
-    qplot : bool, optional
-        If True (default), write the folding figure.
 
     Returns
     -------
-    list of dict or None
-        Result rows for foldings.csv, or None on failure.
-
-    Examples
-    --------
-    >>> df = mv.load_moi_photometry()
-    >>> cands = candidates_from_periods_dem_h("Lr=2.94,Lg=2.77")
-    >>> rows = mvroc_folding_asteroid(df, "1981 US22", cands)
+    dict or None
+        Arrays ts, ys, ss, filts, lists present, and scalars ref, t0,
+        n_obs_total and n_rejected. None when the asteroid cannot be folded.
     """
-    if not QUIET:
-        print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
     df_obj = mv.prepare_asteroid(df, provid)
     if df_obj.empty:
         print("  skip: no photometric observations in MOI photometry")
         return None
     print(f"  N = {len(df_obj)} observations")
-    if not candidates:
-        print("  skip: no democratic vote candidates from periodograms")
-        return None
 
-    # --> Prepare multiband frame (drop Lu, reject magnitude outliers).
     n_obs_total = int(len(df_obj))
     df_fit = df_obj.dropna(subset=["H", "band"]).copy()
     df_fit["filt"] = df_fit["band"].map(lambda b: BAND_ALIAS.get(b, b))
@@ -942,13 +937,212 @@ def mvroc_folding_asteroid(df, provid, candidates, qplot=True):
         counts = {f: int((df_fit["filt"] == f).sum()) for f in present}
         ref = max(counts, key=counts.get)
 
-    # --> Build the joint-fit arrays and choose the reference filter.
     ts = df_fit["t_days"].to_numpy(float)
     ys = df_fit["H"].to_numpy(float)
     ss = np.maximum(df_fit["rmsmag"].to_numpy(float), 1e-4)
     filts = df_fit["filt"].to_numpy()
+    return {
+        "df_obj": df_obj,
+        "ts": ts,
+        "ys": ys,
+        "ss": ss,
+        "filts": filts,
+        "present": present,
+        "ref": ref,
+        "t0": float(np.min(ts)),
+        "n_obs_total": n_obs_total,
+    }
+
+def color_corrected_h(frame, p_rot_h):
+    """Shift every filter onto the reference curve of one rotation period.
+
+    Parameters
+    ----------
+    frame : dict
+        Photometry from prepare_folding_frame.
+    p_rot_h : float
+        Rotation period in hours.
+
+    Returns
+    -------
+    ndarray
+        Absolute magnitude on the reference filter, one value per point.
+    """
+    f_rot = 24.0 / float(p_rot_h)
+    X, names = design_matrix(
+        frame["ts"],
+        frame["filts"],
+        f_rot,
+        HARMONIC_ORDER,
+        frame["present"],
+        frame["ref"],
+    )
+    beta, _ = wls_fit(X, frame["ys"], frame["ss"], np.ones(len(frame["ys"]), bool))
+    offset = {frame["ref"]: 0.0}
+    for name, value in zip(names, beta):
+        if name.startswith("c_"):
+            offset[name[2:]] = float(value)
+    return frame["ys"] - np.array([offset.get(f, 0.0) for f in frame["filts"]])
+
+def folding_data_path(provid, panel):
+    """Path of the H-versus-phase file of one folding panel.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    panel : int
+        Panel number. Panel 1 is the first foldings.csv row of the asteroid.
+
+    Returns
+    -------
+    str
+        CSV path under outputs/foldings/foldings_data.
+    """
+    return f"{DATA_DIR}/{mv.slug(provid)}_P{int(panel)}_folding.csv"
+
+def remove_folding_data(provid):
+    """Delete the folding-data files already written for one asteroid.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    """
+    if not os.path.isdir(DATA_DIR):
+        return
+    prefix = f"{mv.slug(provid)}_P"
+    for name in os.listdir(DATA_DIR):
+        if name.startswith(prefix) and name.endswith("_folding.csv"):
+            os.remove(os.path.join(DATA_DIR, name))
+
+def write_folding_data(provid, panel, frame, p_rot_h, y_on_ref):
+    """Write phase, color-corrected H, error and filter for one solution.
+
+    The phase is the rotation phase used by the folding figure. H is the
+    absolute magnitude shifted onto the reference filter of that solution.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    panel : int
+        Panel number, matching the foldings.csv order of the asteroid.
+    frame : dict
+        Photometry from prepare_folding_frame.
+    p_rot_h : float
+        Rotation period in hours.
+    y_on_ref : array-like
+        Color-corrected absolute magnitude of each fitted point.
+
+    Returns
+    -------
+    str
+        Path of the written CSV.
+    """
+    os.makedirs(DATA_DIR, exist_ok=True)
+    f_rot = 24.0 / float(p_rot_h)
+    phase = np.mod((frame["ts"] - frame["t0"]) * f_rot, 1.0)
+    table = pd.DataFrame(
+        {
+            "phase": phase,
+            "H": np.asarray(y_on_ref, dtype=float),
+            "H_err": frame["ss"],
+            "filt": frame["filts"],
+        }
+    ).sort_values(["phase", "filt"], kind="mergesort")
+    path = folding_data_path(provid, panel)
+    table.to_csv(path, index=False, columns=DATA_COLUMNS)
+    return path
+
+def write_stored_folding_data(df, provid, periods_h):
+    """Write one data file per period already stored for an asteroid.
+
+    Parameters
+    ----------
+    df : DataFrame
+        Full MOI photometry.
+    provid : str
+        Asteroid name.
+    periods_h : sequence of float
+        Rotation periods in foldings.csv order. The first period is panel 1.
+
+    Returns
+    -------
+    int or None
+        Number of files written, or None when the asteroid cannot be folded.
+    """
+    if not QUIET:
+        print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+    frame = prepare_folding_frame(df, provid)
+    if frame is None:
+        return None
+    remove_folding_data(provid)
+    n_written = 0
+    for panel, p_rot_h in enumerate(periods_h, start=1):
+        y_on_ref = color_corrected_h(frame, p_rot_h)
+        path = write_folding_data(provid, panel, frame, p_rot_h, y_on_ref)
+        n_written += 1
+        if not QUIET:
+            print(f"  folding data: {path}")
+    return n_written
+
+# ---------------------------------------------------------------------------
+# Science: one asteroid
+# ---------------------------------------------------------------------------
+def mvroc_folding_asteroid(df, provid, candidates, qplot=True, write_csv=True):
+    """Fit a two-peak multiband model at each voted period; keep the best.
+
+    Candidates come from the democratic vote (upstream periodograms). Each is
+    tagged if it lands on a campaign alias. Only non-alias two-peak models can
+    be adopted. u is left out of the joint fit. One CSV row is written per
+    plotted two-peak solution (selected plus the other panels).
+
+    Parameters
+    ----------
+    df : DataFrame
+        Full MOI photometry from mv.load_moi_photometry.
+    provid : str
+        Asteroid name.
+    candidates : list of dict
+        Merged vote frequencies with keys freq and labels.
+    qplot : bool, optional
+        If True (default), write the folding figure.
+    write_csv : bool, optional
+        If True (default), append the result rows to foldings.csv.
+        force passes False and replaces the previous rows afterwards.
+
+    Returns
+    -------
+    list of dict or None
+        Result rows for foldings.csv, or None on failure.
+
+    Examples
+    --------
+    >>> df = mv.load_moi_photometry()
+    >>> cands = candidates_from_periods_dem_h("Lr=2.94,Lg=2.77")
+    >>> rows = mvroc_folding_asteroid(df, "1981 US22", cands)
+    """
+    if not QUIET:
+        print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+    if not candidates:
+        print("  skip: no democratic vote candidates from periodograms")
+        return None
+
+    # --> Prepare multiband frame (drop Lu, reject magnitude outliers).
+    frame = prepare_folding_frame(df, provid)
+    if frame is None:
+        return None
+    df_obj = frame["df_obj"]
+    n_obs_total = frame["n_obs_total"]
+    present = frame["present"]
+    ref = frame["ref"]
+    ts = frame["ts"]
+    ys = frame["ys"]
+    ss = frame["ss"]
+    filts = frame["filts"]
     mask = np.ones(len(ys), bool)
-    t0 = float(np.min(ts))
+    t0 = frame["t0"]
     K = HARMONIC_ORDER
 
     # --> Merge vote labels and tag campaign-duration aliases.
@@ -1110,9 +1304,17 @@ def mvroc_folding_asteroid(df, provid, candidates, qplot=True):
             )
             print(f"  colors of the adopted period: {shown}")
         rows.append(row)
-    pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
-        RESULTS_CSV, mode="a", header=False, index=False
-    )
+    if write_csv:
+        pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
+            RESULTS_CSV, mode="a", header=False, index=False
+        )
+    # --> One H-versus-phase file per plotted solution. Panel 1 is the selected fold.
+    remove_folding_data(provid)
+    for panel, item in enumerate([best, *others], start=1):
+        path = write_folding_data(
+            provid, panel, frame, item["p_rot_h"], item["y_on_ref"]
+        )
+        print(f"  folding data: {path}")
     return rows
 
 # ---------------------------------------------------------------------------
@@ -1125,7 +1327,7 @@ def mvroc_foldings():
 
     Stage: foldings
     Upstream: periodograms
-    Downstream: shapefit
+    Downstream: mics
 
     Command-line
     ------------
@@ -1135,13 +1337,22 @@ def mvroc_foldings():
     * all - process every asteroid listed in periodograms.csv
     * all quiet - same catalogue run; the terminal prints only the
       asteroid name and the elapsed line. The log keeps the full text.
+    * force - repeat an asteroid already listed in foldings.csv.
+      The previous rows, figure and data files of that asteroid are
+      replaced. The gallapp classification is not changed.
+      force works with one provid, with all, and with data.
 
     Examples
     --------
     python foldings.py "1981 US22"
     python foldings.py 1981_US22
+    python foldings.py "1981 US22" force
     python foldings.py all
     python foldings.py all quiet
+    python foldings.py all force
+    python foldings.py "1981 US22" data
+    python foldings.py all data
+    python foldings.py all data quiet
 
     Inputs
     ------
@@ -1157,6 +1368,9 @@ def mvroc_foldings():
         One row per plotted two-peak solution, with color columns.
     outputs/foldings/foldings_figures/<provid>_folding.webp
         Folded comparison figure (selected panel plus other two-peak votes).
+    outputs/foldings/foldings_data/<provid>_P<panel>_folding.csv
+        Color-corrected H, its error, the filter and the rotation phase
+        of one plotted solution. Panel 1 is the first foldings.csv row.
     outputs/foldings/foldings.log
         Full run text. With all quiet the terminal is shorter.
 
@@ -1166,21 +1380,23 @@ def mvroc_foldings():
     """
     # --> Check command-line arguments.
     args = [arg.strip() for arg in sys.argv[1:]]
-    quiet = False
-    if len(args) == 2 and args[0].lower() == "all" and args[1].lower() == "quiet":
-        target = "all"
+    flags = {arg.lower() for arg in args}
+    quiet = "quiet" in flags
+    data_only = "data" in flags
+    force = "force" in flags
+    names = [arg for arg in args if arg.lower() not in ("quiet", "data", "force")]
+    if len(names) == 1 and names[0].lower() == "all quiet":
+        names = ["all"]
         quiet = True
-    elif len(args) == 1 and args[0].lower() == "all quiet":
-        target = "all"
-        quiet = True
-    elif len(args) == 1:
-        target = args[0]
-    else:
+    if len(names) != 1 or (quiet and names[0].lower() != "all"):
         print(
             'Usage: python foldings.py "<provid>" | '
-            "python foldings.py all | python foldings.py all quiet"
+            "python foldings.py all | python foldings.py all quiet | "
+            "python foldings.py all data | python foldings.py all data quiet | "
+            "python foldings.py all force"
         )
         raise SystemExit(2)
+    target = names[0]
 
     # --> Get the target provid.
     if target.lower() != "all":
@@ -1189,8 +1405,9 @@ def mvroc_foldings():
     global QUIET
     QUIET = quiet
 
-    # --> Create the output directory and set up logging.
+    # --> Create the output directories and set up logging.
     os.makedirs(FIG_DIR, exist_ok=True)
+    os.makedirs(DATA_DIR, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
     # --> Mirror print() output to the log file and to the terminal.
     screen_and_log = mv.LogOutput(sys.__stdout__, log)
@@ -1202,12 +1419,14 @@ def mvroc_foldings():
             "Run python periodograms.py first."
         )
     # --> Initialize the results CSV if it doesn't exist.
-    if not os.path.isfile(RESULTS_CSV):
+    if not data_only and not os.path.isfile(RESULTS_CSV):
         pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
         print(f"Created {RESULTS_CSV}")
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
     print(f"Upstream: {UPSTREAM_CSV}")
+    if force:
+        print("force: asteroids already in foldings.csv are recomputed")
 
     # --> Asteroids to fold = those already in periodograms.csv.
     upstream = pd.read_csv(UPSTREAM_CSV)
@@ -1227,7 +1446,21 @@ def mvroc_foldings():
                 f"Provid not found in {UPSTREAM_CSV}: {target}"
             )
 
-    print(f"{len(upstream)} asteroids to fold")
+    stored = None
+    if data_only:
+        if not os.path.isfile(RESULTS_CSV):
+            raise SystemExit(
+                f"Missing {RESULTS_CSV}. Run python foldings.py first."
+            )
+        stored = pd.read_csv(RESULTS_CSV)
+        stored["provid"] = stored["provid"].astype(str).str.strip()
+        if target.lower() != "all":
+            stored = stored[stored["provid"] == target].reset_index(drop=True)
+            if stored.empty:
+                raise SystemExit(f"Provid not found in {RESULTS_CSV}: {target}")
+        print(f"{stored['provid'].nunique()} asteroids to write folding data")
+    else:
+        print(f"{len(upstream)} asteroids to fold")
     # --> Load the MOI photometry once for the whole run.
     df = mv.load_moi_photometry()
     t0 = time.perf_counter()
@@ -1235,12 +1468,43 @@ def mvroc_foldings():
     failed = []
     skipped = []
 
+    if data_only:
+        provids = list(dict.fromkeys(stored["provid"].tolist()))
+        for i, provid in enumerate(provids, start=1):
+            if quiet:
+                print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
+                sys.stdout = log
+            periods = stored.loc[stored["provid"] == provid, "p_rot_fold_h"]
+            n_written = write_stored_folding_data(
+                df, provid, periods.to_numpy(float)
+            )
+            if n_written:
+                succeeded.append(provid)
+            else:
+                failed.append(provid)
+            if quiet:
+                sys.stdout = screen_and_log
+            elapsed = time.perf_counter() - t0
+            print(
+                f"  elapsed: {elapsed / 60.0:.1f} m ({i}/{len(provids)}), "
+                f"ok={len(succeeded)}, fail={len(failed)}"
+            )
+        print()
+        print(f"Succeeded: {len(succeeded)}")
+        print(f"Skipped: {len(skipped)}")
+        print(f"Failed: {len(failed)}")
+        if failed:
+            print(failed[:20])
+        print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {DATA_DIR}")
+        return
+
     for i, (_, row_up) in enumerate(upstream.iterrows(), start=1):
         provid = str(row_up["provid"])
         if quiet:
             print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
             sys.stdout = log
-        if mv.already_in_outputs(provid, RESULTS_CSV):
+        already = mv.already_in_outputs(provid, RESULTS_CSV)
+        if already and not force:
             print(f"{provid}: already in foldings.csv, skip")
             skipped.append(provid)
             if quiet:
@@ -1252,8 +1516,14 @@ def mvroc_foldings():
                 )
             continue
         # --> Fold the democratic vote candidates for this asteroid.
+        if force and already:
+            print(f"{provid}: force, repeating the folding")
         candidates = candidates_from_periods_dem_h(row_up["periods_dem_h"])
-        rows = mvroc_folding_asteroid(df, provid, candidates)
+        rows = mvroc_folding_asteroid(
+            df, provid, candidates, write_csv=not (force and already)
+        )
+        if force and already and rows:
+            mv.replace_provid_rows(RESULTS_CSV, [provid], rows, RESULTS_COLUMNS)
         if rows is not None:
             succeeded.append(provid)
         else:

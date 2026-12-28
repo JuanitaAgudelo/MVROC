@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Folded light curves for mocs-retained rotation solutions.
+"""Folded light curves for mics-retained rotation solutions.
 
 Stage: solutions
-Upstream: mocs (outputs/mocs/mocs.csv) + photometry (mois, states, crossmatches)
+Upstream: mics (outputs/mics/mics.csv) + photometry (mois, states, crossmatches)
 Downstream: taxonomies
 
 Usage (always from the pipeline/ directory):
@@ -10,14 +10,21 @@ Usage (always from the pipeline/ directory):
     python solutions.py "1981 US22"
     python solutions.py 1981_US22
     python solutions.py all
+    python solutions.py all force
 
-Reads retained periods from outputs/mocs/mocs.csv and photometry via
-mv.load_moi_photometry(). Writes outputs/solutions/: solutions.csv,
-solutions_figures/*_solution.webp and solutions.log. One CSV row per MVROC
-solution.
+Reads retained periods from outputs/mics/mics.csv, the semi-major axis from
+outputs/orbits/orbits.csv and photometry via mv.load_moi_photometry().
+Writes outputs/solutions/: solutions.csv,
+solutions_figures/<provid>_S<solution_id>_solution.webp,
+solutions_data/<provid>_S<n>_folding.csv and solutions.log.
+One CSV row and one folding figure per MVROC solution. Each retained folding
+panel is copied from foldings_data. The first retained panel is S1, even when
+that panel is not P1. `force` repeats an asteroid already listed in
+solutions.csv and replaces its rows and figures.
 """
 
 import os
+import shutil
 import sys
 import time
 
@@ -34,9 +41,13 @@ import mvroc_common as mv
 # ---------------------------------------------------------------------------
 OUT_DIR = "outputs/solutions"
 FIG_DIR = f"{OUT_DIR}/solutions_figures"
+DATA_DIR = f"{OUT_DIR}/solutions_data"
+FOLDING_DATA_DIR = "outputs/foldings/foldings_data"
 RESULTS_CSV = f"{OUT_DIR}/solutions.csv"
 LOG_FILE = f"{OUT_DIR}/solutions.log"
-UPSTREAM_CSV = mv.MOCS_CSV
+UPSTREAM_CSV = mv.MICS_CSV
+GALLAPP_CLASSES = f"{FIG_DIR}/.gallapp_classes"
+GALLAPP_CLASSES_SOURCE = ".bin/gallapp_classes_solutions"
 
 HARMONIC_ORDER = fd.HARMONIC_ORDER
 FILT_ORDER = fd.FILT_ORDER
@@ -44,6 +55,7 @@ REF_FILT = fd.REF_FILT
 BAND_ALIAS = fd.BAND_ALIAS
 BAND_COLORS = fd.BAND_COLORS
 COLOR_COLUMNS = fd.COLOR_COLUMNS
+DAYS_PER_YEAR = 365.25
 
 N_OBS_COLUMNS = [f"n_obs_{filt}" for filt in ("u", "g", "r", "i", "z", "y")]
 
@@ -51,6 +63,8 @@ RESULTS_COLUMNS = [
     "provid",
     "solution_id",
     "p_rot_h",
+    "baseline_d",
+    "baseline_porb",
     "chi2_nu",
     "n_peaks",
     "power",
@@ -69,7 +83,7 @@ RESULTS_COLUMNS = [
 # Small helpers
 # ---------------------------------------------------------------------------
 def solution_periods(solutions, periods_h):
-    """Expand slash-separated mocs solution ids and periods.
+    """Expand slash-separated mics solution ids and periods.
 
     Parameters
     ----------
@@ -128,6 +142,65 @@ def campaign_alias_for_period(p_rot_h, ts, tol=0.1):
         if abs(freq - float(alias_freq)) <= tol:
             return True, str(label)
     return False, ""
+
+def orbital_period_d(a_au):
+    """Orbital period of a bound orbit, in days.
+
+    Parameters
+    ----------
+    a_au : float
+        Semi-major axis in AU.
+
+    Returns
+    -------
+    float
+        Keplerian period, a**(3/2) years, with one year equal to 365.25 d.
+        NaN if the semi-major axis is missing or not positive.
+
+    Examples
+    --------
+    >>> round(orbital_period_d(1.0), 2)
+    365.25
+    """
+    axis = float(a_au)
+    if not np.isfinite(axis) or axis <= 0:
+        return float("nan")
+    return DAYS_PER_YEAR * axis ** 1.5
+
+
+def folding_baseline(ts, p_orb_d):
+    """Baseline of one fold, in days and in orbital periods.
+
+    Parameters
+    ----------
+    ts : array-like
+        Times, in days, of the observations that enter the fold.
+    p_orb_d : float
+        Orbital period in days.
+
+    Returns
+    -------
+    baseline_d : float
+        Last minus first observation time, in days. NaN if fewer than two
+        finite times.
+    baseline_porb : float
+        baseline_d divided by the orbital period. NaN if the period is
+        not positive.
+
+    Examples
+    --------
+    >>> folding_baseline([0.0, 2.0], 4.0)
+    (2.0, 0.5)
+    """
+    times = np.asarray(ts, dtype=float)
+    times = times[np.isfinite(times)]
+    if times.size < 2:
+        return float("nan"), float("nan")
+    baseline_d = float(np.ptp(times))
+    period_d = float(p_orb_d)
+    if not np.isfinite(period_d) or period_d <= 0:
+        return baseline_d, float("nan")
+    return baseline_d, baseline_d / period_d
 
 def prepare_twopeak_frame(df_obj):
     """Build the multiband arrays for a two-peak harmonic fold.
@@ -270,8 +343,31 @@ def score_twopeak_frequency(frame, freq, labels):
 # ---------------------------------------------------------------------------
 # Plot
 # ---------------------------------------------------------------------------
-def mvroc_solution_plot(provid, frame, panels, filter_counts):
-    """Vertical stack of folded two-peak panels for retained solutions.
+def solution_figure_path(provid, solution_id):
+    """WebP path of one retained solution.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    solution_id : str or int
+        Solution id from mics.csv.
+
+    Returns
+    -------
+    str
+        Path such as outputs/solutions/solutions_figures/1981_US22_S1_solution.webp.
+
+    Examples
+    --------
+    >>> solution_figure_path("1981 US22", 1)
+    'outputs/solutions/solutions_figures/1981_US22_S1_solution.webp'
+    """
+    return f"{FIG_DIR}/{mv.slug(provid)}_S{solution_id}_solution.webp"
+
+
+def mvroc_solution_plot(provid, frame, item, filter_counts):
+    """Folded two-peak figure of one retained solution.
 
     Parameters
     ----------
@@ -279,8 +375,8 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
         Asteroid name.
     frame : dict
         Multiband fit frame from prepare_twopeak_frame.
-    panels : list of dict
-        Scored solutions to draw (one panel each).
+    item : dict
+        Scored solution to draw.
     filter_counts : dict
         Number of points per filter.
 
@@ -289,16 +385,8 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
     str
         Path of the saved WebP figure.
     """
-    # --> One full-width panel per retained MVROC solution.
-    n_panel = len(panels)
-    fig, axes = plt.subplots(
-        n_panel,
-        1,
-        figsize=(10.5, 4.4 * n_panel),
-        squeeze=False,
-        sharex=True,
-        layout="constrained",
-    )
+    # --> One folding figure per retained MVROC solution.
+    fig, ax = plt.subplots(figsize=(10.5, 5.2), layout="constrained")
     present = frame["present"]
     ref = frame["ref"]
     ts = frame["ts"]
@@ -309,9 +397,7 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
         f"{filt} (N={filter_counts[filt]})" for filt in present
     )
 
-    photometry = np.concatenate(
-        [np.asarray(item["y_on_ref"], dtype=float) for item in panels]
-    )
+    photometry = np.asarray(item["y_on_ref"], dtype=float)
     photometry = photometry[np.isfinite(photometry)]
     bright = float(np.min(photometry))
     faint = float(np.max(photometry))
@@ -319,84 +405,83 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
     pad = max(0.05, 0.15 * span)
     y_lo, y_hi = faint + pad, bright - pad
 
-    for ax, item in zip(axes.ravel(), panels):
-        # --> Fold on the rotation period and overlay the order-2 model.
-        phase = np.mod((ts - t0) * item["f_rot"], 1.0)
-        y_on_ref = item["y_on_ref"]
-        beta_of = dict(zip(item["names"], item["beta"]))
-        err_of = dict(
-            zip(
-                item["names"],
-                np.sqrt(np.clip(np.diag(item["cov"]), 0.0, None)),
+    # --> Fold on the rotation period and overlay the order-2 model.
+    phase = np.mod((ts - t0) * item["f_rot"], 1.0)
+    y_on_ref = item["y_on_ref"]
+    beta_of = dict(zip(item["names"], item["beta"]))
+    err_of = dict(
+        zip(
+            item["names"],
+            np.sqrt(np.clip(np.diag(item["cov"]), 0.0, None)),
+        )
+    )
+    for filt in present:
+        sel = filts == filt
+        if filt == ref:
+            filt_label = rf"{filt}, $c_{{{filt}}} = 0$"
+        else:
+            filt_label = (
+                rf"{filt}, $c_{{{filt}}} = {float(beta_of[f'c_{filt}']):+.3f}"
+                rf" \pm {float(err_of[f'c_{filt}']):.3f}$"
             )
+        ax.errorbar(
+            phase[sel],
+            y_on_ref[sel],
+            yerr=ss[sel],
+            fmt="o",
+            ms=5.5,
+            alpha=0.85,
+            color=BAND_COLORS.get(f"L{filt}", BAND_COLORS.get(filt, "k")),
+            ecolor="0.75",
+            label=filt_label,
         )
-        for filt in present:
-            sel = filts == filt
-            if filt == ref:
-                filt_label = rf"{filt}, $c_{{{filt}}} = 0$"
-            else:
-                filt_label = (
-                    rf"{filt}, $c_{{{filt}}} = {float(beta_of[f'c_{filt}']):+.3f}"
-                    rf" \pm {float(err_of[f'c_{filt}']):.3f}$"
-                )
-            ax.errorbar(
-                phase[sel],
-                y_on_ref[sel],
-                yerr=ss[sel],
-                fmt="o",
-                ms=5.5,
-                alpha=0.85,
-                color=BAND_COLORS.get(f"L{filt}", BAND_COLORS.get(filt, "k")),
-                ecolor="0.75",
-                label=filt_label,
+    ax.plot(
+        item["phase_grid"],
+        item["y_model"],
+        color="0.1",
+        lw=2.2,
+        label="2-peak harmonic model",
+    )
+    _, lo, hi = fd.data_amplitude(y_on_ref)
+    if np.isfinite(lo) and np.isfinite(hi):
+        ax.axhline(lo, color="0.25", ls=":", lw=1.2, label="data 2.5-97.5%")
+        ax.axhline(hi, color="0.25", ls=":", lw=1.2)
+
+    color_bits = []
+    for key in (f"{a}-{b}" for a, b in fd.color_pairs()):
+        if key in item["colors"] and f"{key}_err" in item["colors"]:
+            color_bits.append(
+                rf"${key}$ = ${item['colors'][key]:+.3f}"
+                rf" \pm {item['colors'][key + '_err']:.3f}$"
             )
-        ax.plot(
-            item["phase_grid"],
-            item["y_model"],
-            color="0.1",
-            lw=2.2,
-            label="2-peak harmonic model",
-        )
-        _, lo, hi = fd.data_amplitude(y_on_ref)
-        if np.isfinite(lo) and np.isfinite(hi):
-            ax.axhline(lo, color="0.25", ls=":", lw=1.2, label="data 2.5-97.5%")
-            ax.axhline(hi, color="0.25", ls=":", lw=1.2)
+    color_line = "; ".join(color_bits[:4])
+    alias_txt = (
+        f", campaign alias ({item['alias_label']})"
+        if item["span_alias"]
+        else ""
+    )
+    title_color = "red" if item["span_alias"] else "black"
+    ax.set_title(
+        rf"{provid}: MVROC sol. {item['solution_id']}: {filters_text}"
+        "\n"
+        rf"$P_{{\mathrm{{rot}}}}$ = {item['p_rot_h']:.4f} h, "
+        rf"baseline = {item['baseline_d']:.3f} d "
+        rf"({item['baseline_porb']:.4f} $P_{{\mathrm{{orb}}}}$), "
+        rf"$\chi^{{2}}_{{\nu}}$ = {item['chi2_nu']:.2f}, "
+        rf"$A$ = {item['amp']:.3f}, $A/s$ = {item['amp_ratio']:.2f}"
+        f"{alias_txt}"
+        + (f"\n{color_line}" if color_line else ""),
+        fontsize=10,
+        color=title_color,
+    )
+    ax.set_ylim(y_lo, y_hi)
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("Phase at the rotation period (2P)")
+    ax.set_ylabel("Absolute magnitude, H")
+    ax.legend(loc="best", frameon=True, fontsize=7)
+    ax.grid(True, alpha=0.3)
 
-        color_bits = []
-        for key in (f"{a}-{b}" for a, b in fd.color_pairs()):
-            if key in item["colors"] and f"{key}_err" in item["colors"]:
-                color_bits.append(
-                    rf"${key}$ = ${item['colors'][key]:+.3f}"
-                    rf" \pm {item['colors'][key + '_err']:.3f}$"
-                )
-        color_line = "; ".join(color_bits[:4])
-        alias_txt = (
-            f", campaign alias ({item['alias_label']})"
-            if item["span_alias"]
-            else ""
-        )
-        title_color = "red" if item["span_alias"] else "black"
-        ax.set_title(
-            rf"MVROC sol. {item['solution_id']}: {filters_text}"
-            "\n"
-            rf"$P_{{\mathrm{{rot}}}}$ = {item['p_rot_h']:.4f} h, "
-            rf"$\chi^{{2}}_{{\nu}}$ = {item['chi2_nu']:.2f}, "
-            rf"$A$ = {item['amp']:.3f}, $A/s$ = {item['amp_ratio']:.2f}"
-            f"{alias_txt}"
-            + (f"\n{color_line}" if color_line else ""),
-            fontsize=10,
-            color=title_color,
-        )
-        ax.set_ylim(y_lo, y_hi)
-        ax.set_xlim(0, 1)
-        ax.set_ylabel("Absolute magnitude, H")
-        ax.legend(loc="best", frameon=True, fontsize=7)
-        ax.grid(True, alpha=0.3)
-
-    axes.ravel()[-1].set_xlabel("Phase at the rotation period (2P)")
-    fig.suptitle(f"Folding solutions of {provid} (H)", fontsize=12)
-
-    path = f"{FIG_DIR}/{mv.slug(provid)}_solution.webp"
+    path = solution_figure_path(provid, item["solution_id"])
     mv.save_figure(fig, path)
     print(f"  solution: {path}")
     return path
@@ -404,8 +489,10 @@ def mvroc_solution_plot(provid, frame, panels, filter_counts):
 # ---------------------------------------------------------------------------
 # Science: one asteroid
 # ---------------------------------------------------------------------------
-def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
-    """Fold every mocs-retained period for one asteroid.
+def mvroc_solution_asteroid(
+    df, provid, solutions, periods_h, p_orb_d, qplot=True, write_csv=True
+):
+    """Fold every mics-retained period for one asteroid.
 
     Parameters
     ----------
@@ -414,11 +501,16 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
     provid : str
         Asteroid name.
     solutions : str
-        Slash-separated solution ids from mocs.csv.
+        Slash-separated solution ids from mics.csv.
     periods_h : str
-        Slash-separated periods in hours from mocs.csv.
+        Slash-separated periods in hours from mics.csv.
+    p_orb_d : float
+        Orbital period in days, from the semi-major axis.
     qplot : bool, optional
-        If True (default), write the solution figure.
+        If True (default), write one folding figure per solution.
+    write_csv : bool, optional
+        If True (default), append the result rows to solutions.csv.
+        force passes False and replaces the previous rows afterwards.
 
     Returns
     -------
@@ -428,7 +520,7 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
     Examples
     --------
     >>> df = mv.load_moi_photometry()
-    >>> rows = mvroc_solution_asteroid(df, "1981 US22", "1/2", "2.94/2.77")
+    >>> rows = mvroc_solution_asteroid(df, "1981 US22", "1/2", "2.94/2.77", 1274.0)
     """
     print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
     df_obj = mv.prepare_asteroid(df, provid)
@@ -437,7 +529,7 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
         return None
     print(f"  N = {len(df_obj)} observations")
 
-    # --> Expand the retained solution list from mocs.csv.
+    # --> Expand the retained solution list from mics.csv.
     try:
         specs = solution_periods(solutions, periods_h)
     except ValueError as exc:
@@ -454,6 +546,11 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
     present = frame["present"]
     ref = frame["ref"]
     filter_counts = {filt: int((frame["filts"] == filt).sum()) for filt in present}
+    baseline_d, baseline_porb = folding_baseline(frame["ts"], p_orb_d)
+    print(
+        f"  baseline = {baseline_d:.3f} d "
+        f"({baseline_porb:.4f} P_orb)"
+    )
 
     # --> Score each retained period with the joint two-peak model.
     panels = []
@@ -465,6 +562,9 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
             labels.append(alias_label)
         item = score_twopeak_frequency(frame, freq, labels)
         item["p_rot_h"] = float(p_rot_h)
+        item["baseline_d"], item["baseline_porb"] = folding_baseline(
+            frame["ts"], p_orb_d
+        )
         item["span_alias"] = int(is_alias)
         item["alias_label"] = alias_label if is_alias else ""
         item["solution_id"] = str(sol_id)
@@ -473,12 +573,15 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
         alias_mark = f", campaign alias ({alias_label})" if is_alias else ""
         print(
             f"  solution {sol_id}: P_rot = {p_rot_h:.6f} h, "
+            f"baseline = {item['baseline_d']:.3f} d = "
+            f"{item['baseline_porb']:.4f} P_orb, "
             f"chi2_nu = {item['chi2_nu']:.2f}, A = {item['amp']:.3f}, "
             f"A/s = {item['amp_ratio']:.2f}{alias_mark}"
         )
 
     if qplot:
-        mvroc_solution_plot(provid, frame, panels, filter_counts)
+        for item in panels:
+            mvroc_solution_plot(provid, frame, item, filter_counts)
 
     # --> One CSV row per retained MVROC solution.
     rows = []
@@ -488,6 +591,8 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
             "provid": provid,
             "solution_id": item["solution_id"],
             "p_rot_h": float(item["p_rot_h"]),
+            "baseline_d": float(item["baseline_d"]),
+            "baseline_porb": float(item["baseline_porb"]),
             "chi2_nu": float(item["chi2_nu"]),
             "n_peaks": int(item["n_peaks"]),
             "power": float(item["power"]),
@@ -506,21 +611,134 @@ def mvroc_solution_asteroid(df, provid, solutions, periods_h, qplot=True):
         for col in COLOR_COLUMNS:
             row[col] = item["colors"].get(col, np.nan)
         rows.append(row)
-    pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
-        RESULTS_CSV, mode="a", header=False, index=False
-    )
+    if write_csv:
+        pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
+            RESULTS_CSV, mode="a", header=False, index=False
+        )
     return rows
+
+def folding_data_path(provid, panel):
+    """Path of the folding-data file of one folding panel.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    panel : str or int
+        Folding panel number. Panel 1 is P1.
+
+    Returns
+    -------
+    str
+        CSV path under outputs/foldings/foldings_data.
+    """
+    return f"{FOLDING_DATA_DIR}/{mv.slug(provid)}_P{int(panel)}_folding.csv"
+
+def solution_data_path(provid, rank):
+    """Path of the copied folding data of one retained solution.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    rank : int
+        Position of the retained solution. The first retained panel is 1.
+
+    Returns
+    -------
+    str
+        CSV path under outputs/solutions/solutions_data.
+    """
+    return f"{DATA_DIR}/{mv.slug(provid)}_S{int(rank)}_folding.csv"
+
+def remove_solution_data(provid):
+    """Delete the solution-data files already written for one asteroid.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    """
+    if not os.path.isdir(DATA_DIR):
+        return
+    prefix = f"{mv.slug(provid)}_S"
+    for name in os.listdir(DATA_DIR):
+        if name.startswith(prefix) and name.endswith("_folding.csv"):
+            os.remove(os.path.join(DATA_DIR, name))
+
+def copy_solution_data(provid, solutions):
+    """Copy the retained folding panels into solutions_data.
+
+    The folding files are named by panel, P1, P2, and so on. The copies
+    are named by retained-solution order: the first selected panel is S1,
+    the second is S2. A single selected panel P3 is therefore copied as S1.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+    solutions : str
+        Slash-separated folding panels from mics.csv, e.g. "3" or "2/3".
+
+    Returns
+    -------
+    list of str
+        Paths of the copied files.
+
+    Examples
+    --------
+    >>> copy_solution_data("2008 EX119", "3")
+    ['outputs/solutions/solutions_data/2008_EX119_S1_folding.csv']
+    """
+    remove_solution_data(provid)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    panels = [part.strip() for part in str(solutions).split("/") if part.strip()]
+    copied = []
+    for rank, panel in enumerate(panels, start=1):
+        source = folding_data_path(provid, panel)
+        dest = solution_data_path(provid, rank)
+        if not os.path.isfile(source):
+            print(f"  missing folding data: {source}")
+            continue
+        shutil.copy2(source, dest)
+        print(f"  solution data: {os.path.basename(source)} -> {dest}")
+        copied.append(dest)
+    return copied
+
+def remove_solution_figures(provid):
+    """Delete the solution figures already written for one asteroid.
+
+    Parameters
+    ----------
+    provid : str
+        Asteroid name.
+
+    Returns
+    -------
+    int
+        Number of figures removed.
+    """
+    removed = 0
+    if not os.path.isdir(FIG_DIR):
+        return removed
+    prefix = f"{mv.slug(provid)}_S"
+    suffix = "_solution.webp"
+    for name in os.listdir(FIG_DIR):
+        if name.startswith(prefix) and name.endswith(suffix):
+            os.remove(os.path.join(FIG_DIR, name))
+            removed += 1
+    return removed
 
 # ---------------------------------------------------------------------------
 # Solutions driver
 # ---------------------------------------------------------------------------
 def mvroc_solutions():
-    """Run folded mocs solutions from the command line.
+    """Run folded mics solutions from the command line.
 
     Must be launched from the pipeline/ directory.
 
     Stage: solutions
-    Upstream: mocs
+    Upstream: mics
     Downstream: taxonomies
 
     Command-line
@@ -528,18 +746,24 @@ def mvroc_solutions():
     Exactly one positional argument:
 
     * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
-    * all - process every asteroid listed in mocs.csv
+    * all - process every asteroid listed in mics.csv
+    * force - repeat an asteroid already listed in solutions.csv.
+      The previous rows and figures of that asteroid are replaced.
 
     Examples
     --------
     python solutions.py "1981 US22"
     python solutions.py 1981_US22
+    python solutions.py "1981 US22" force
     python solutions.py all
+    python solutions.py all force
 
     Inputs
     ------
-    outputs/mocs/mocs.csv
+    outputs/mics/mics.csv
         Retained solution ids and periods (solutions, periods_h).
+    outputs/orbits/orbits.csv
+        Semi-major axis used for the orbital period of the baseline.
     outputs/mois/mois.parquet, outputs/states/states.parquet,
     outputs/crossmatches/crossmatches.csv
         MOI photometry with H (via mv.load_moi_photometry).
@@ -548,8 +772,11 @@ def mvroc_solutions():
     -------
     outputs/solutions/solutions.csv
         One row per retained MVROC solution, with fold metrics and colors.
-    outputs/solutions/solutions_figures/<provid>_solution.webp
-        Vertical stack of folded panels.
+    outputs/solutions/solutions_figures/<provid>_S<solution_id>_solution.webp
+        One folded figure per retained solution.
+    outputs/solutions/solutions_data/<provid>_S<n>_folding.csv
+        Copy of the folding-data file of each retained panel. The first
+        retained panel is S1, even when that panel is not P1.
     outputs/solutions/solutions.log
         Same text as the terminal.
 
@@ -558,35 +785,54 @@ def mvroc_solutions():
     None
     """
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python solutions.py "<provid>" | python solutions.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python solutions.py "<provid>" | python solutions.py all | '
+            "python solutions.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
-    # --> Create the output directory and set up logging.
+    # --> Create the output directories and keep the gallapp class list.
     os.makedirs(FIG_DIR, exist_ok=True)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not os.path.isfile(GALLAPP_CLASSES) and os.path.isfile(GALLAPP_CLASSES_SOURCE):
+        with open(GALLAPP_CLASSES_SOURCE, encoding="utf-8") as source:
+            classes = source.read()
+        with open(GALLAPP_CLASSES, "w", encoding="utf-8") as target_file:
+            target_file.write(classes)
     log = open(LOG_FILE, "a", encoding="utf-8")
     # --> Mirror all print() output to the log file and to the terminal.
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
     if not os.path.isfile(UPSTREAM_CSV):
         raise SystemExit(
-            f"Missing upstream mocs CSV: {UPSTREAM_CSV}\n"
-            "Run the mocs stage first (outputs/mocs/mocs.csv)."
+            f"Missing upstream mics CSV: {UPSTREAM_CSV}\n"
+            "Run the mics stage first (outputs/mics/mics.csv)."
+        )
+    if not os.path.isfile(mv.ORBITS_CSV):
+        raise SystemExit(
+            f"Missing upstream orbits CSV: {mv.ORBITS_CSV}\n"
+            "Run the orbits stage first (outputs/orbits/orbits.csv)."
         )
     # --> Initialize the results CSV if it doesn't exist.
     if not os.path.isfile(RESULTS_CSV):
         pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
         print(f"Created {RESULTS_CSV}")
+    # --> Never append to a CSV written with other columns (e.g. an old file).
+    mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
     print(f"Upstream: {UPSTREAM_CSV}")
+    if force:
+        print("force: asteroids already in solutions.csv are recomputed")
 
-    # --> Asteroids to fold = those listed in mocs.csv.
+    # --> Asteroids to fold = those listed in mics.csv.
     upstream = pd.read_csv(UPSTREAM_CSV)
     needed = {"provid", "solutions", "periods_h"}
     if not needed.issubset(upstream.columns):
@@ -603,6 +849,14 @@ def mvroc_solutions():
             raise SystemExit(f"Provid not found in {UPSTREAM_CSV}: {target}")
 
     print(f"{len(upstream)} asteroids to fold")
+    # --> Orbital period of each Rubin designation, from the semi-major axis.
+    orbits = pd.read_csv(mv.ORBITS_CSV, usecols=["provid_vro", "a"])
+    orbits["provid_vro"] = orbits["provid_vro"].astype(str).str.strip()
+    orbits = orbits.drop_duplicates("provid_vro", keep="last")
+    orbital_period = {
+        str(provid): orbital_period_d(axis)
+        for provid, axis in zip(orbits["provid_vro"], orbits["a"])
+    }
     # --> Load the MOI photometry once for the whole run.
     df = mv.load_moi_photometry()
     t0 = time.perf_counter()
@@ -612,18 +866,29 @@ def mvroc_solutions():
 
     for i, (_, row_up) in enumerate(upstream.iterrows(), start=1):
         provid = str(row_up["provid"])
-        if mv.already_in_outputs(provid, RESULTS_CSV):
+        already = mv.already_in_outputs(provid, RESULTS_CSV)
+        if already and not force:
             print(f"{provid}: already in solutions.csv, skip")
+            # --> The fold is kept; the retained panels are still copied.
+            copy_solution_data(provid, row_up["solutions"])
             skipped.append(provid)
             continue
         # --> Fold every retained period for this asteroid.
+        if force and already:
+            print(f"{provid}: force, repeating the solutions")
+            remove_solution_figures(provid)
         rows = mvroc_solution_asteroid(
             df,
             provid,
             row_up["solutions"],
             row_up["periods_h"],
+            orbital_period.get(provid, float("nan")),
+            write_csv=not (force and already),
         )
+        if force and already and rows:
+            mv.replace_provid_rows(RESULTS_CSV, [provid], rows, RESULTS_COLUMNS)
         if rows is not None:
+            copy_solution_data(provid, row_up["solutions"])
             succeeded.append(provid)
         else:
             failed.append(provid)

@@ -10,10 +10,12 @@ Usage (always from the pipeline/ directory):
     python classification.py "1981 US22"
     python classification.py 1981_US22
     python classification.py all
+    python classification.py all force
 
 The stage assigns one orbital class to each provid_vro in orbits.csv. Objects
 with missing orbital elements are retained as NO_DATA. No observation-count
-cut is applied.
+cut is applied. `force` reclassifies objects already in classification.csv
+and replaces their rows. `all force` rewrites classification.csv.
 """
 
 import os
@@ -388,12 +390,16 @@ def mvroc_classification():
 
     * provid - one Rubin designation, e.g. "1981 US22" or 1981_US22
     * all - classify every provid_vro in orbits.csv
+    * force - reclassify objects already in classification.csv and replace
+      their rows. With all, classification.csv is rewritten.
 
     Examples
     --------
     python classification.py "1981 US22"
     python classification.py 1981_US22
+    python classification.py "1981 US22" force
     python classification.py all
+    python classification.py all force
 
     Inputs
     ------
@@ -420,12 +426,16 @@ def mvroc_classification():
         class or the catalogue-wide class counts.
     """
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python classification.py "<provid>" | python classification.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python classification.py "<provid>" | '
+            "python classification.py all | python classification.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -439,13 +449,10 @@ def mvroc_classification():
     log = open(LOG_FILE, "a", encoding="utf-8")
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
-    # --> Initialize the results CSV if it does not exist.
-    if not os.path.isfile(RESULTS_CSV):
-        pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
-        print(f"Created {RESULTS_CSV}")
-
-    # --> Never append to a CSV written with a different schema.
-    mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)
+    # --> Create the results CSV, or let all force rewrite a different header.
+    mv.prepare_results_csv(
+        RESULTS_CSV, RESULTS_COLUMNS, rebuild=force and target.lower() == "all"
+    )
 
     print(f"Input: {UPSTREAM_CSV}")
     print(f"Output: {RESULTS_CSV}")
@@ -483,12 +490,17 @@ def mvroc_classification():
         if orbits.empty:
             raise SystemExit(f"Provid not found in {UPSTREAM_CSV}: {target}")
 
-    # --> Skip designations already appended to classification.csv.
+    # --> Skip designations already classified, unless force repeats them.
     done = mv.provids_in_outputs(RESULTS_CSV, "provid_vro")
-    todo = orbits[~orbits["provid_vro"].isin(done)]
+    if force:
+        todo = orbits
+    else:
+        todo = orbits[~orbits["provid_vro"].isin(done)]
     print(f"Objects selected: {len(orbits):,}")
     print(f"Objects to classify: {len(todo):,}")
     print(f"Already classified: {len(orbits) - len(todo):,}")
+    if force:
+        print("force: objects already in classification.csv are recomputed")
 
     # --> If a single provid was already processed, print its saved result.
     if todo.empty and target.lower() != "all":
@@ -502,16 +514,29 @@ def mvroc_classification():
         print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
         return
 
-    # --> Classify new rows and append them without rewriting previous results.
+    # --> Classify new rows. force replaces previous rows.
     if not todo.empty:
         new_rows = classify_orbits(todo)
-        new_rows[RESULTS_COLUMNS].to_csv(
-            RESULTS_CSV,
-            mode="a",
-            header=False,
-            index=False,
-        )
-        print(f"Appended {len(new_rows):,} rows to {RESULTS_CSV}")
+        if force and target.lower() == "all":
+            new_rows[RESULTS_COLUMNS].to_csv(RESULTS_CSV, index=False)
+            print(f"Wrote {len(new_rows):,} rows to {RESULTS_CSV}")
+        elif force:
+            mv.replace_provid_rows(
+                RESULTS_CSV,
+                new_rows["provid_vro"],
+                new_rows,
+                RESULTS_COLUMNS,
+                column="provid_vro",
+            )
+            print(f"Replaced {len(new_rows):,} rows in {RESULTS_CSV}")
+        else:
+            new_rows[RESULTS_COLUMNS].to_csv(
+                RESULTS_CSV,
+                mode="a",
+                header=False,
+                index=False,
+            )
+            print(f"Appended {len(new_rows):,} rows to {RESULTS_CSV}")
 
     # --> A single-provid run prints its row; the all run makes a catalogue plot.
     if target.lower() != "all":

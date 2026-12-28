@@ -2,23 +2,35 @@
 """Join every MVROC solution into the catalogue table mvroc.csv.
 
 Stage: mvroc
-Upstream: outputs/solutions/solutions.csv, outputs/taxonomies/taxonomies.csv,
-outputs/mocs/mocs.csv, outputs/periodograms/periodograms.csv,
-outputs/orbits/orbits.csv, outputs/classification/classification.csv,
-outputs/crossmatches/crossmatches.csv, photometry (mois, states, crossmatches)
-Downstream: none; last stage
+Upstream: outputs/solutions/solutions.csv, outputs/remics/remics.csv,
+outputs/taxonomies/taxonomies.csv, outputs/shapefits/shapefits.csv,
+outputs/sizes/sizes.csv, outputs/dynamics/dynamics_mics.csv,
+outputs/mics/mics.csv,
+outputs/periodograms/periodograms.csv, outputs/orbits/orbits.csv,
+outputs/classification/classification.csv,
+outputs/crossmatches/crossmatches.csv, outputs/legacy/legacy.csv,
+photometry (mois, states, crossmatches)
+Downstream: products
 
 Usage (always from the pipeline/ directory):
 
     python mvroc.py "1981 US22"
     python mvroc.py 1981_US22
     python mvroc.py all
+    python mvroc.py all force
 
 One row per retained rotation solution. Object fields are repeated on every
 solution of that asteroid: identifiers, observation summary, mean absolute
 magnitude in each band, the orbit used, and the orbital class. The row then
-carries the photometric solution and the taxonomic result.
-mvroc.csv is rewritten on every run.
+carries the photometric solution, the quality score and the use band, the
+taxonomic result, the shape fits, the size estimate and the resonance
+state. Literature properties of the same asteroid are stored as sbdb_*
+and g2026_*. The
+catalogue column Q is the aphelion. The remics quality score is stored as
+Q_quality, and the use band is stored as band.
+mvroc.csv is rewritten on every run. The catalogue stage writes only that
+table and its log. Public reports, LaTeX tables and gallery figures are
+written by products.py.
 """
 
 import os
@@ -28,7 +40,11 @@ import time
 import numpy as np
 import pandas as pd
 
+import classification as cl
+import legacy as lg
 import mvroc_common as mv
+import shapefits as sf
+import sizes as sz
 import solutions as so
 import taxonomies as tx
 
@@ -39,22 +55,41 @@ OUT_DIR = "outputs/mvroc"
 RESULTS_CSV = f"{OUT_DIR}/mvroc.csv"
 LOG_FILE = f"{OUT_DIR}/mvroc.log"
 SOLUTIONS_CSV = mv.SOLUTIONS_CSV
+REMICS_CSV = "outputs/remics/remics.csv"
 TAXONOMIES_CSV = "outputs/taxonomies/taxonomies.csv"
-MOCS_CSV = mv.MOCS_CSV
+SHAPEFITS_CSV = "outputs/shapefits/shapefits.csv"
+SIZES_CSV = "outputs/sizes/sizes.csv"
+DYNAMICS_CSV = "outputs/dynamics/dynamics_mics.csv"
+MICS_CSV = mv.MICS_CSV
 PERIODOGRAMS_CSV = "outputs/periodograms/periodograms.csv"
 ORBITS_CSV = mv.ORBITS_CSV
 CLASSIFICATION_CSV = "outputs/classification/classification.csv"
 CROSSMATCHES_CSV = mv.CROSSMATCHES_CSV
+LEGACY_CSV = "outputs/legacy/legacy.csv"
+SBDB_TEXT_FIELDS = {"extent", "pole", "spec_T", "spec_B"}
+SBDB_COLUMNS = [f"sbdb_{name}" for name in lg.SBDB_PHYS_FIELDS]
+G2026_COLUMNS = [f"{lg.GREENSTREET_SOURCE}_{name}" for name in lg.GREENSTREET_FIELDS]
+LEGACY_COLUMNS = SBDB_COLUMNS + G2026_COLUMNS
 
 FILTERS = ("u", "g", "r", "i", "z", "y")
 BAND_LETTER = {"Lu": "u", "Lg": "g", "Lr": "r", "Li": "i", "Lz": "z", "Ly": "y"}
 N_BAND_COLUMNS = [f"n_{filt}" for filt in FILTERS]
 H_COLUMNS = [f"H_{filt}" for filt in FILTERS]
-ORBIT_COLUMNS = ["epoch_tdb", "a", "e", "q", "Q", "incl", "node", "peri", "M"]
+ORBIT_COLUMNS = [
+    "epoch_tdb", "a", "e", "q", "Q", "incl", "node", "peri", "M", "norb", "Porb",
+]
 SOLUTION_COLUMNS = [
     col for col in so.RESULTS_COLUMNS if col not in ("provid", "solution_id")
 ]
 TAXONOMY_COLUMNS = [col for col in tx.RESULTS_COLUMNS if col not in ("provid", "solution_id")]
+SHAPE_COLUMNS = [
+    col for col in sf.RESULTS_COLUMNS
+    if col not in ("provid", "solution_id", "p_rot_h")
+]
+SIZE_COLUMNS = [col for col in sz.RESULTS_COLUMNS if col != "provid"]
+# remics.csv calls the quality score Q. Catalogue Q is already the aphelion.
+REMICS_COLUMNS = ["Q_quality", "band"]
+DYNAMICS_COLUMNS = ["resonance", "state", "max_gap_deg", "t_max_yr"]
 
 RESULTS_COLUMNS = [
     "provid",
@@ -79,18 +114,23 @@ RESULTS_COLUMNS = [
     "votes_dem",
     "n_series_dem",
     "bands_dem",
-] + SOLUTION_COLUMNS + TAXONOMY_COLUMNS
+] + SOLUTION_COLUMNS + REMICS_COLUMNS + TAXONOMY_COLUMNS + SHAPE_COLUMNS + SIZE_COLUMNS + DYNAMICS_COLUMNS + LEGACY_COLUMNS
 
 UPSTREAM_FILES = [
     SOLUTIONS_CSV,
+    REMICS_CSV,
     TAXONOMIES_CSV,
-    MOCS_CSV,
+    SHAPEFITS_CSV,
+    SIZES_CSV,
+    DYNAMICS_CSV,
+    MICS_CSV,
     PERIODOGRAMS_CSV,
     ORBITS_CSV,
     CLASSIFICATION_CSV,
     CROSSMATCHES_CSV,
     mv.MOIS_PARQUET,
     mv.STATES_PARQUET,
+    LEGACY_CSV,
 ]
 
 # ---------------------------------------------------------------------------
@@ -168,6 +208,67 @@ def observation_summary(photometry):
     return pd.DataFrame(rows)
 
 
+def dynamics_table():
+    """Resonance state of each MIC asteroid.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns provid, resonance, state, max_gap_deg and t_max_yr.
+        An asteroid outside every resonance window has resonance
+        no_resonance and state no_state.
+
+    Examples
+    --------
+    >>> set(dynamics_table()["state"]) <= {"circulating", "librating", "no_state"}
+    True
+    """
+    table = pd.read_csv(DYNAMICS_CSV)
+    table["provid"] = table["provid"].astype(str)
+    table = table.drop_duplicates("provid", keep="last")
+    resonance = table["resonance"].astype("string").str.strip()
+    missing = resonance.isna() | resonance.isin(["", "nan", "None"])
+    table["resonance"] = resonance.mask(missing, "no_resonance")
+    table["state"] = table["state"].replace({"no_window": "no_state"})
+    return table[["provid"] + DYNAMICS_COLUMNS]
+
+
+def legacy_table():
+    """Literature properties of each asteroid, one column per source and field.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns provid and LEGACY_COLUMNS. A missing property is NaN.
+
+    Examples
+    --------
+    >>> "sbdb_H" in legacy_table().columns
+    True
+    """
+    raw = pd.read_csv(LEGACY_CSV)
+    raw["provid"] = raw["provid"].astype(str).str.strip()
+    raw["source"] = raw["source"].astype(str).str.strip()
+    raw["parameter"] = raw["parameter"].astype(str).str.strip()
+    table = pd.DataFrame({"provid": raw["provid"].drop_duplicates()})
+    sources = (
+        ("sbdb", "sbdb_", lg.SBDB_PHYS_FIELDS),
+        (lg.GREENSTREET_SOURCE, f"{lg.GREENSTREET_SOURCE}_", lg.GREENSTREET_FIELDS),
+    )
+    for source, prefix, fields in sources:
+        part = raw[raw["source"] == source]
+        for field in fields:
+            column = prefix + field
+            values = part.loc[part["parameter"] == field, ["provid", "value"]]
+            values = values.drop_duplicates("provid", keep="first")
+            mapped = table["provid"].map(values.set_index("provid")["value"])
+            if source == "sbdb" and field in SBDB_TEXT_FIELDS:
+                table[column] = mapped
+            else:
+                table[column] = pd.to_numeric(mapped, errors="coerce")
+    return table
+
+
 def object_table(photometry):
     """Identifiers, observations, orbit and orbital class of each solution object.
 
@@ -197,10 +298,16 @@ def object_table(photometry):
         ORBITS_CSV,
         dtype={"provid_vro": "string", "provid_mpc": "string", "permid": "Int64"},
     )
+    missing_orbit = [col for col in ("norb", "Porb") if col not in orbits.columns]
+    if missing_orbit:
+        raise SystemExit(
+            f"{ORBITS_CSV} lacks columns {missing_orbit}. "
+            "Run python orbits.py all force."
+        )
     classification = pd.read_csv(
         CLASSIFICATION_CSV, dtype={"provid_vro": "string"}
     )
-    mocs = pd.read_csv(MOCS_CSV)
+    mics = pd.read_csv(MICS_CSV)
     periodograms = pd.read_csv(PERIODOGRAMS_CSV)
     aliases = alias_names(crossmatches)
 
@@ -226,7 +333,10 @@ def object_table(photometry):
     # --> Orbit and orbital class of the designation used by the solution.
     orbit = orbits.rename(columns={"provid_vro": "provid"})
     objects = objects.merge(
-        orbit[["provid", "epoch_tdb", "a", "e", "q", "incl", "node", "peri", "M"]],
+        orbit[[
+            "provid", "epoch_tdb", "a", "e", "q", "incl", "node", "peri", "M",
+            "norb", "Porb",
+        ]],
         on="provid",
         how="left",
     )
@@ -241,9 +351,9 @@ def object_table(photometry):
         how="left",
     )
 
-    # --> MOC selection and the democratic period search.
+    # --> MIC selection and the democratic period search.
     objects = objects.merge(
-        mocs[["provid", "n_solutions", "selection"]],
+        mics[["provid", "n_solutions", "selection"]],
         on="provid",
         how="left",
     )
@@ -252,6 +362,9 @@ def object_table(photometry):
         on="provid",
         how="left",
     )
+
+    # --> Literature properties of SBDB and Greenstreet et al. (2026).
+    objects = objects.merge(legacy_table(), on="provid", how="left")
     return objects
 
 
@@ -278,18 +391,37 @@ def catalogue_rows(objects, provids=None):
     True
     """
     solutions = pd.read_csv(SOLUTIONS_CSV)
+    remics = pd.read_csv(REMICS_CSV)
     taxonomies = pd.read_csv(TAXONOMIES_CSV)
+    shapefits = pd.read_csv(SHAPEFITS_CSV)
+    sizes = pd.read_csv(SIZES_CSV)
     solutions["provid"] = solutions["provid"].astype(str)
+    remics["provid"] = remics["provid"].astype(str)
     taxonomies["provid"] = taxonomies["provid"].astype(str)
+    shapefits["provid"] = shapefits["provid"].astype(str)
+    sizes["provid"] = sizes["provid"].astype(str)
+    remics = remics.rename(columns={"Q": "Q_quality"})
     if provids is not None:
         solutions = solutions[solutions["provid"].isin(provids)]
 
     catalogue = solutions.merge(objects, on="provid", how="left")
     catalogue = catalogue.merge(
+        remics[["provid", "solution_id", "Q_quality", "band"]],
+        on=["provid", "solution_id"],
+        how="left",
+    )
+    catalogue = catalogue.merge(
         taxonomies,
         on=["provid", "solution_id"],
         how="left",
     )
+    catalogue = catalogue.merge(
+        shapefits.drop(columns=["p_rot_h"]),
+        on=["provid", "solution_id"],
+        how="left",
+    )
+    catalogue = catalogue.merge(sizes, on="provid", how="left")
+    catalogue = catalogue.merge(dynamics_table(), on="provid", how="left")
     missing = [col for col in RESULTS_COLUMNS if col not in catalogue.columns]
     if missing:
         raise SystemExit(f"Catalogue is missing columns: {missing}")
@@ -321,6 +453,7 @@ def print_catalogue(rows):
     ...     "epoch_utc_ini": "2025-01-01 00:00:00",
     ...     "epoch_utc_end": "2025-01-02 00:00:00", "a": [2.7],
     ...     "orbit_class": ["MBA"], "p_rot_h": [5.0],
+    ...     "Q_quality": [2.3], "band": ["B"],
     ...     "taxonomy_lsst": ["S"]})
     >>> output = StringIO()
     >>> with redirect_stdout(output):
@@ -343,8 +476,69 @@ def print_catalogue(rows):
     for _, row in rows.iterrows():
         print(
             f"  solution {row['solution_id']}: "
-            f"p_rot_h={row['p_rot_h']}  taxonomy={row['taxonomy_lsst']}"
+            f"p_rot_h={row['p_rot_h']}  Q_quality={row['Q_quality']}  "
+            f"band={row['band']}  taxonomy={row['taxonomy_lsst']}"
         )
+
+# ---------------------------------------------------------------------------
+# Orbital-class samples used by the public histogram
+# ---------------------------------------------------------------------------
+def classified_objects():
+    """Classification table with the identifiers needed to count MPC objects.
+
+    Returns
+    -------
+    pandas.DataFrame
+        classification.csv joined to provid_mpc and permid.
+
+    Examples
+    --------
+    >>> "orbit_class" in classified_objects().columns
+    True
+    """
+    classified = pd.read_csv(CLASSIFICATION_CSV, dtype={"provid_vro": "string"})
+    orbits = pd.read_csv(
+        ORBITS_CSV,
+        dtype={"provid_vro": "string", "provid_mpc": "string", "permid": "Int64"},
+    )
+    return classified.merge(
+        orbits[["provid_vro", "provid_mpc", "permid"]],
+        on="provid_vro",
+        how="left",
+    )
+
+
+def sample_class_counts(classified, provids=None):
+    """Unique-object orbital-class counts for one sample.
+
+    Parameters
+    ----------
+    classified : pandas.DataFrame
+        Output of classified_objects().
+    provids : set of str or None
+        Rubin designations kept in the sample. None keeps every designation.
+
+    Returns
+    -------
+    pandas.Series
+        Counts in CLASS_ORDER. NO_DATA is omitted.
+
+    Examples
+    --------
+    >>> int(sample_class_counts(classified_objects()).loc["MBA"]) > 0
+    True
+    """
+    table = classified
+    if provids is not None:
+        table = classified[classified["provid_vro"].astype(str).isin(provids)]
+    objects = cl.unique_orbital_objects(table)
+    plotted = objects[objects["orbit_class"] != "NO_DATA"]
+    return (
+        plotted["orbit_class"]
+        .value_counts()
+        .reindex(cl.CLASS_ORDER, fill_value=0)
+    )
+
 
 # ---------------------------------------------------------------------------
 # Catalogue driver
@@ -354,9 +548,10 @@ def mvroc_mvroc():
 
     Must be launched from the pipeline/ directory.
     Stage: mvroc
-    Upstream: solutions, taxonomies, mocs, periodograms, orbits,
-    classification, crossmatches and MOI photometry
-    Downstream: none; last stage
+    Upstream: solutions, remics, taxonomies, shapefits, sizes, dynamics,
+    mics, periodograms, orbits, classification, crossmatches, legacy and
+    MOI photometry
+    Downstream: products
 
     Command-line
     ------------
@@ -364,27 +559,40 @@ def mvroc_mvroc():
 
     * provid - one asteroid name, e.g. "1981 US22" or 1981_US22
     * all - every solution in solutions.csv
+    * force - accepted with one provid or with all. Every run already
+      rewrites the requested catalogue rows.
 
     Examples
     --------
     python mvroc.py "1981 US22"
     python mvroc.py 1981_US22
     python mvroc.py all
+    python mvroc.py all force
 
     Inputs
     ------
     outputs/solutions/solutions.csv
         One row per retained photometric solution.
+    outputs/remics/remics.csv
+        Quality score Q and use band of each remaining solution.
     outputs/taxonomies/taxonomies.csv
         Taxonomic result of each solution.
-    outputs/mocs/mocs.csv, outputs/periodograms/periodograms.csv
-        MOC selection and democratic period search.
+    outputs/shapefits/shapefits.csv
+        Contact-binary and ellipsoid fit of each solution.
+    outputs/sizes/sizes.csv
+        H_V, albedo and diameter of each MIC asteroid.
+    outputs/dynamics/dynamics_mics.csv
+        Resonance window, libration state, widest gap and integration time.
+    outputs/mics/mics.csv, outputs/periodograms/periodograms.csv
+        MIC selection and democratic period search.
     outputs/orbits/orbits.csv, outputs/classification/classification.csv
         Orbit used and orbital class.
     outputs/crossmatches/crossmatches.csv
         MPC designation, permanent number and Rubin aliases.
     outputs/mois/mois.parquet, outputs/states/states.parquet
         Observation times, band counts and absolute magnitude H.
+    outputs/legacy/legacy.csv
+        SBDB and Greenstreet properties of the MOI, one row per property.
 
     Outputs
     -------
@@ -399,12 +607,16 @@ def mvroc_mvroc():
         Writes mvroc.csv and prints either one asteroid or the catalogue size.
     """
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python mvroc.py "<provid>" | python mvroc.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python mvroc.py "<provid>" | python mvroc.py all | '
+            "python mvroc.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -420,6 +632,8 @@ def mvroc_mvroc():
 
     print(f"Output: {RESULTS_CSV}")
     print(f"Log: {LOG_FILE}")
+    if force:
+        print("force: the catalogue rows are recomputed")
     t0 = time.perf_counter()
 
     # --> Reject an unknown provid before loading the MOI photometry.
@@ -467,7 +681,6 @@ def mvroc_mvroc():
     print(f"orbit_class:")
     print(catalogue.drop_duplicates("provid")["orbit_class"].value_counts().to_string())
     print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
-
 
 if __name__ == "__main__":
     mvroc_mvroc()

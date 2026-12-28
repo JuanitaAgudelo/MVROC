@@ -34,7 +34,7 @@ CROSSMATCHES_CSV = f"{OUTPUTS}/crossmatches/crossmatches.csv"
 ORBITS_CSV = f"{OUTPUTS}/orbits/orbits.csv"
 STATES_PARQUET = f"{OUTPUTS}/states/states.parquet"
 MOIS_PARQUET = f"{OUTPUTS}/mois/mois.parquet"
-MOCS_CSV = f"{OUTPUTS}/mocs/mocs.csv"
+MICS_CSV = f"{OUTPUTS}/mics/mics.csv"
 SOLUTIONS_CSV = f"{OUTPUTS}/solutions/solutions.csv"
 
 # Aliases used by photometry loaders.
@@ -87,7 +87,7 @@ class LogOutput:
         for stream in self.streams:
             stream.flush()
 
-def save_figure(fig, path):
+def save_figure(fig, path, watermark_axes=None):
     """Write a WebP with an MVROC watermark on every main axes.
 
     Parameters
@@ -96,6 +96,8 @@ def save_figure(fig, path):
         Figure to save (closed after writing).
     path : str
         Output path (.webp).
+    watermark_axes : sequence of matplotlib.axes.Axes or None
+        Axes that receive the watermark. None marks every main axes.
 
     Returns
     -------
@@ -114,8 +116,11 @@ def save_figure(fig, path):
     inset_ids = {
         id(child) for ax in fig.axes for child in getattr(ax, "child_axes", ())
     }
+    marked = None if watermark_axes is None else {id(ax) for ax in watermark_axes}
     for ax in fig.axes:
         if id(ax) in inset_ids or ax.get_label() == "<colorbar>":
+            continue
+        if marked is not None and id(ax) not in marked:
             continue
         ax.text(
             1,
@@ -245,6 +250,109 @@ def provids_in_outputs(results_csv, column="provid"):
         return set()
     done = pd.read_csv(results_csv, usecols=[column])[column].astype(str)
     return set(done)
+
+def read_provid_cli(args):
+    """Target and force flag from a provid-or-all command line.
+
+    Parameters
+    ----------
+    args : list of str
+        Arguments after the script name.
+
+    Returns
+    -------
+    tuple or None
+        (target, force), or None when the arguments are not one target
+        with an optional force flag. target is "all" or the provid as
+        typed. force is True when the run repeats objects already written.
+
+    Examples
+    --------
+    >>> read_provid_cli(["all"])
+    ('all', False)
+    >>> read_provid_cli(["all", "force"])
+    ('all', True)
+    >>> read_provid_cli(["1981_US22", "force"])
+    ('1981_US22', True)
+    """
+    force = False
+    rest = []
+    for arg in args:
+        if arg.lower() == "force":
+            force = True
+        else:
+            rest.append(arg)
+    if len(rest) != 1:
+        return None
+    return rest[0], force
+
+def replace_provid_rows(results_csv, names, rows, columns, column="provid", dtype=None):
+    """Replace the stage-CSV rows of the given names.
+
+    Parameters
+    ----------
+    results_csv : str
+        Path to the stage CSV.
+    names : iterable of str
+        Provids, or provid_vro values, whose previous rows are removed.
+    rows : DataFrame or list of dict
+        New rows for those names.
+    columns : list of str
+        Stage columns, in file order.
+    column : str, optional
+        Name column. Default provid.
+    dtype : dict, optional
+        pandas dtypes used when the existing CSV is read.
+
+    Returns
+    -------
+    None
+    """
+    names = {str(name) for name in names}
+    if os.path.isfile(results_csv):
+        old = pd.read_csv(results_csv, dtype=dtype)
+        old[column] = old[column].astype(str).str.strip()
+        old = old.loc[~old[column].isin(names), columns]
+    else:
+        old = pd.DataFrame(columns=columns)
+    if isinstance(rows, pd.DataFrame):
+        new = rows.loc[:, columns]
+    else:
+        new = pd.DataFrame(rows, columns=columns)
+    tmp = results_csv + ".tmp"
+    pd.concat([old, new], ignore_index=True).to_csv(tmp, index=False)
+    os.replace(tmp, results_csv)
+
+def prepare_results_csv(results_csv, columns, rebuild=False):
+    """Create a stage CSV, or let a force catalogue run rewrite its header.
+
+    Parameters
+    ----------
+    results_csv : str
+        Path to the stage CSV.
+    columns : list of str
+        Expected columns.
+    rebuild : bool, optional
+        True for `all force`. A different header is then accepted, because
+        that run rewrites the file.
+
+    Returns
+    -------
+    None
+    """
+    if not os.path.isfile(results_csv):
+        pd.DataFrame(columns=columns).to_csv(results_csv, index=False)
+        print(f"Created {results_csv}")
+        return
+    if rebuild:
+        header = list(pd.read_csv(results_csv, nrows=0).columns)
+        if header != list(columns):
+            print(
+                f"{results_csv} has columns {header}, expected {list(columns)}. "
+                "force: the catalogue run rewrites the file."
+            )
+        return
+    check_results_header(results_csv, columns)
 
 def check_results_header(results_csv, columns):
     """Exit if a stage CSV was written with other columns.

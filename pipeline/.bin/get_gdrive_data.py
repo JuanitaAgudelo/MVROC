@@ -42,13 +42,8 @@ FILES = [
         "id": None,
     },
     {
-        "drive_path": "outputs/mois/mois.parquet",
-        "local": "outputs/mois/mois.parquet",
-        "id": None,
-    },
-    {
-        "drive_path": "outputs/states/states.parquet",
-        "local": "outputs/states/states.parquet",
+        "drive_path": "inputs/greenstreet_et_al-2026.csv",
+        "local": "inputs/greenstreet_et_al-2026.csv",
         "id": None,
     },
 ]

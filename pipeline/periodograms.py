@@ -9,6 +9,7 @@ Usage (always from the pipeline/ directory):
     python periodograms.py all quiet
     python periodograms.py all nproc=4
     python periodograms.py all quiet nproc=4
+    python periodograms.py all force
 
 Upstream stages: crossmatches, orbits, states, mois. Reads photometry via
 mv.load_moi_photometry() from those outputs. Writes figures and the results
@@ -17,8 +18,8 @@ periodograms_figures/*_periodogram.webp and periodograms.log. With
 `all quiet` the terminal shows only the asteroid name and the elapsed
 line; the log keeps the full text. `nproc=4` runs four asteroids at a
 time; the parent process is the only one that appends periodograms.csv.
-Rows in periodograms.csv are always appended - delete the CSV yourself
-if you do not want duplicates.
+Rows in periodograms.csv are appended. `force` repeats an asteroid already
+listed in periodograms.csv and replaces its row and figure.
 """
 
 import io
@@ -613,7 +614,7 @@ def mvroc_periodogram_asteroid(
     return row
 
 def read_periodogram_cli(args):
-    """Target, quiet flag and process count from the command line.
+    """Target, quiet flag, process count and force flag from the command line.
 
     Parameters
     ----------
@@ -628,23 +629,30 @@ def read_periodogram_cli(args):
         True for a catalogue run that prints only the banner and elapsed line.
     nproc : int
         Worker processes. 1 keeps the sequential loop.
+    force : bool
+        True repeats asteroids already listed in periodograms.csv.
 
     Examples
     --------
     >>> read_periodogram_cli(["all", "nproc=4"])
-    ('all', False, 4)
+    ('all', False, 4, False)
     >>> read_periodogram_cli(["all", "quiet", "nproc=4"])
-    ('all', True, 4)
+    ('all', True, 4, False)
     >>> read_periodogram_cli(["1981_US22"])
-    ('1981_US22', False, 1)
+    ('1981_US22', False, 1, False)
+    >>> read_periodogram_cli(["1981_US22", "force"])
+    ('1981_US22', False, 1, True)
     """
     quiet = False
+    force = False
     nproc = 1
     rest = []
     for arg in args:
         low = arg.lower()
         if low == "quiet":
             quiet = True
+        elif low == "force":
+            force = True
         elif low == "all quiet":
             rest.append("all")
             quiet = True
@@ -660,7 +668,7 @@ def read_periodogram_cli(args):
     target = rest[0]
     if (quiet or nproc != 1) and target.lower() != "all":
         return None
-    return target, quiet, nproc
+    return target, quiet, nproc, force
 
 def start_periodogram_worker(quiet):
     """Load the MOI photometry once in a worker process.
@@ -740,15 +748,20 @@ def mvroc_periodograms():
       asteroid name and the elapsed line. The log keeps the full text.
     * all nproc=4 - same catalogue run, four asteroids at a time.
       quiet and nproc can be combined.
+    * force - repeat an asteroid already listed in periodograms.csv.
+      The previous row and figure of that asteroid are replaced.
+      force works with one provid or with all.
 
     Examples
     --------
     python periodograms.py "1981 US22"
     python periodograms.py 1981_US22
+    python periodograms.py "1981 US22" force
     python periodograms.py all quiet
     python periodograms.py all
     python periodograms.py all nproc=4
     python periodograms.py all quiet nproc=4
+    python periodograms.py all force
 
     Inputs
     ------
@@ -783,10 +796,11 @@ def mvroc_periodograms():
         print(
             'Usage: python periodograms.py "<provid>" | '
             "python periodograms.py all | python periodograms.py all quiet | "
-            "python periodograms.py all nproc=4"
+            "python periodograms.py all nproc=4 | "
+            "python periodograms.py all force"
         )
         raise SystemExit(2)
-    target, quiet, nproc = parsed
+    target, quiet, nproc, force = parsed
 
     # --> Get the target provid
     if target.lower() != "all":
@@ -810,6 +824,8 @@ def mvroc_periodograms():
         print(f"Created {RESULTS_CSV}")
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
+    if force:
+        print("force: asteroids already in periodograms.csv are recomputed")
 
     # --> Load the MOI photometry and count the observations.
     df = mv.load_moi_photometry()
@@ -833,7 +849,7 @@ def mvroc_periodograms():
         done = mv.provids_in_outputs(RESULTS_CSV)
         todo = []
         for provid in selected["provid"]:
-            if provid in done:
+            if provid in done and not force:
                 if quiet:
                     log.write(f"{provid}: already in periodograms.csv, skip\n")
                 else:
@@ -860,9 +876,14 @@ def mvroc_periodograms():
                 else:
                     print(text, end="")
                 if row is not None:
-                    pd.DataFrame([row]).to_csv(
-                        RESULTS_CSV, mode="a", header=False, index=False
-                    )
+                    if force and provid in done:
+                        mv.replace_provid_rows(
+                            RESULTS_CSV, [provid], [row], RESULTS_COLUMNS
+                        )
+                    else:
+                        pd.DataFrame([row]).to_csv(
+                            RESULTS_CSV, mode="a", header=False, index=False
+                        )
                     succeeded.append(provid)
                 else:
                     failed.append(provid)
@@ -884,7 +905,8 @@ def mvroc_periodograms():
         if quiet:
             print("=" * 20 + "\n" + provid + "\n" + "=" * 20)
             sys.stdout = log
-        if mv.already_in_outputs(provid, RESULTS_CSV):
+        already = mv.already_in_outputs(provid, RESULTS_CSV)
+        if already and not force:
             print(f"{provid}: already in periodograms.csv, skip")
             skipped.append(provid)
             if quiet:
@@ -897,7 +919,13 @@ def mvroc_periodograms():
             continue
 
         # --> Run the democratic periodogram for the target asteroid.
-        row = mvroc_periodogram_asteroid(df, provid, Nb=NB)
+        if force and already:
+            print(f"{provid}: force, repeating the periodogram")
+        row = mvroc_periodogram_asteroid(
+            df, provid, Nb=NB, write_csv=not (force and already)
+        )
+        if force and already and row is not None:
+            mv.replace_provid_rows(RESULTS_CSV, [provid], [row], RESULTS_COLUMNS)
         if row is not None:
             succeeded.append(provid)
         else:
