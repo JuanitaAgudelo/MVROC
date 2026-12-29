@@ -5,9 +5,15 @@ diverge, prefer the code and then update this file:
 
 - `pipeline/PATTERN.md` — layout, stages, data download, column schemas
 - `pipeline/mvroc_common.py` — shared helpers
+<<<<<<< HEAD
+- `pipeline/get_data.py`, `crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
+  `periodograms.py`, `foldings.py`, `mocs_OI.py`, `solutions.py`, `taxonomies.py`,
+  `mvroc.py` — reference drivers
+=======
 - `pipeline/crossmatches.py`, `orbits.py`, `classification.py`, `states.py`, `mois.py`,
   `periodograms.py`, `foldings.py`, `mics_OI.py`, `solutions.py`, `taxonomies.py`,
   `shapefits.py`, `sizes.py`, `mvroc.py` — reference drivers
+>>>>>>> main
 
 ---
 
@@ -55,9 +61,15 @@ Rules:
 Stage order (see `PATTERN.md` section 3):
 
 ```text
+<<<<<<< HEAD
+get_data (inputs) → crossmatches → orbits → classification → states → mois
+  → periodograms → foldings → mocs → solutions → taxonomies
+  → mvroc
+=======
 inputs → crossmatches → orbits → classification → states → mois
   → periodograms → foldings → mics → solutions → taxonomies
   → shapefits → sizes → mvroc
+>>>>>>> main
 ```
 
 If a historical procedure mixes several steps, split into thin drivers along
