@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Assemble MVROC pipeline products under products/ from pipeline/inputs/
 and code/figures (figures_nobs for MOI; figures_MOI / figures_mvroc_sol for
-MOC and solutions).
+MIC and solutions).
 
 Run from the repository root:
     python code/build_products.py
@@ -765,14 +765,14 @@ def build_moi() -> Path:
     return out_path
 
 
-def build_moc_sol() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """MOC + SOL from figures_MOI / figures_mvroc_sol.
+def build_mic_sol() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """MIC + SOL from figures_MOI / figures_mvroc_sol.
 
-    Returns (object_meta, moc, sol). object_meta carries per-object fields used
-    by mvroc.csv (from the MOC selection, not the observation-level MOI).
-    Fold metrics and colours come from select_MOC_solutions (no shape fits).
+    Returns (object_meta, mic, sol). object_meta carries per-object fields used
+    by mvroc.csv (from the MIC selection, not the observation-level MOI).
+    Fold metrics and colours come from select_MIC_solutions (no shape fits).
     """
-    _print("Building db_mvroc_moc / sol …")
+    _print("Building db_mvroc_mic / sol …")
     selection = pd.read_csv(MOI / "asteroid_selection.csv")
     selection["provid"] = selection["provid"].astype(str).str.strip()
     solutions = expand_solutions(pd.read_csv(MOI / "solutions.csv"))
@@ -795,12 +795,12 @@ def build_moc_sol() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         sol_ids.rename("solutions"), on="provid", how="left"
     )
 
-    moc = object_meta[
+    mic = object_meta[
         ["provid", "n_obs", "n_solutions", "solutions", "periods_h", "p_rot_dem_h"]
     ].copy()
-    moc["selection"] = "visual_folding"
-    moc.to_csv(OUT / "db_mvroc_moc.csv", index=False)
-    _print(f"  {len(moc):,} rows → db_mvroc_moc.csv")
+    mic["selection"] = "visual_folding"
+    mic.to_csv(OUT / "db_mvroc_mic.csv", index=False)
+    _print(f"  {len(mic):,} rows → db_mvroc_mic.csv")
 
     sol = solutions.merge(
         results,
@@ -816,7 +816,7 @@ def build_moc_sol() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     sol["use_band"] = ""
     sol.to_csv(OUT / "db_mvroc_sol.csv", index=False)
     _print(f"  {len(sol):,} rows → db_mvroc_sol.csv")
-    return object_meta, moc, sol
+    return object_meta, mic, sol
 
 
 def build_catalogue(
@@ -833,7 +833,7 @@ def build_catalogue(
     sbdb = pivot_sbdb(DATA / "sbdb_physical_properties.csv")
     gst = greenstreet_periods(DATA / "asteroids-with-rotation.csv")
 
-    # Object-level fields from the MOC selection (not observation-level MOI).
+    # Object-level fields from the MIC selection (not observation-level MOI).
     obj = object_meta.copy()
     # Mean H / designation from colors.parquet
     h_cols = ["H_u", "H_g", "H_r", "H_i", "H_z", "H_y"]
@@ -964,7 +964,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         _print("Skipping db_mvroc_moi.parquet")
 
-    object_meta, moc, sol = build_moc_sol()
+    object_meta, mic, sol = build_mic_sol()
     build_catalogue(object_meta, sol, orbits, db_vro_mpc)
     _print("Done.")
 

@@ -15,6 +15,7 @@ Usage (always from the pipeline/ directory):
     python states.py "1981 US22"
     python states.py 1981_US22
     python states.py all
+    python states.py all force
 
 For every observation of an object with an orbit, the MPC elements are turned
 into a heliocentric state vector at their epoch (spiceypy.conics), propagated
@@ -25,7 +26,8 @@ alpha (phase angle) and H (HG system, G = 0.15, V = Rubin mag).
 states.parquet is rewritten on every run. The orbits.csv row of each object
 (provid_mpc, permid, epoch and elements) is hashed (orbit_hash): objects whose
 row did not change keep their rows (flag_updated = 0); new or changed objects
-are recomputed (flag_updated = 1).
+are recomputed (flag_updated = 1). `force` recomputes every selected object,
+even when its orbit hash did not change.
 """
 
 import hashlib
@@ -339,11 +341,15 @@ def mvroc_states():
     * provid - one Rubin designation (provid_vro), e.g. "1981 US22" or
       1981_US22 (underscores are turned into spaces).
     * all - every object of orbits.csv.
+    * force - recompute the selected objects even when their orbit hash
+      did not change.
 
     Examples
     --------
     python states.py "1981 US22"
+    python states.py "1981 US22" force
     python states.py all
+    python states.py all force
 
     Inputs
     ------
@@ -371,12 +377,16 @@ def mvroc_states():
     """
 
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python states.py "<provid>" | python states.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python states.py "<provid>" | python states.py all | '
+            "python states.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -420,16 +430,27 @@ def mvroc_states():
         # --> Never mix rows with a file written with other columns.
         old_columns = pq.read_schema(RESULTS_PARQUET).names
         if old_columns != RESULTS_COLUMNS:
-            raise SystemExit(
-                f"{RESULTS_PARQUET} has columns {old_columns}, expected "
-                f"{RESULTS_COLUMNS}. Delete it and run again."
-            )
-        old = pq.read_table(RESULTS_PARQUET, columns=["provid_vro", "orbit_hash"])
-        old = old.group_by(["provid_vro", "orbit_hash"]).aggregate([]).to_pandas()
-        old_hashes = dict(zip(old["provid_vro"], old["orbit_hash"]))
+            if force and target.lower() == "all":
+                print(
+                    f"{RESULTS_PARQUET} has columns {old_columns}, expected "
+                    f"{RESULTS_COLUMNS}. force: the catalogue run rewrites the file."
+                )
+            else:
+                raise SystemExit(
+                    f"{RESULTS_PARQUET} has columns {old_columns}, expected "
+                    f"{RESULTS_COLUMNS}. Delete it and run again."
+                )
+        else:
+            old = pq.read_table(RESULTS_PARQUET, columns=["provid_vro", "orbit_hash"])
+            old = old.group_by(["provid_vro", "orbit_hash"]).aggregate([]).to_pandas()
+            old_hashes = dict(zip(old["provid_vro"], old["orbit_hash"]))
     unchanged = {
         p for p, h in orbits["orbit_hash"].items() if old_hashes.get(p) == h
     }
+    # --> force recomputes objects even when the orbit hash is unchanged.
+    if force:
+        unchanged = set()
+        print("  force: every selected object is recomputed")
     if target.lower() == "all":
         todo = [p for p in orbits.index if p not in unchanged]
     else:

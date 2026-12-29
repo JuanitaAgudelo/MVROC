@@ -10,12 +10,15 @@ Usage (always from the pipeline/ directory):
     python orbits.py "1981 US22"
     python orbits.py 1981_US22
     python orbits.py all
+    python orbits.py all force
 
 For every provid_vro of crossmatches.csv takes the osculating elements of its
 MPC designation (provid_mpc) from MPCORB: a, e, q, incl, node, peri, M and the
-epoch of the elements (epoch_tdb). Objects without an orbit in MPCORB (e.g.
-comets) get a row with empty elements. Rows in orbits.csv are always appended
-- delete the CSV yourself to rebuild it (e.g. after a new MPCORB download).
+epoch of the elements (epoch_tdb). The mean motion norb (rad/d) and the
+orbital period Porb (d) use the MPC value of mu. Objects without an orbit in
+MPCORB (e.g. comets) get a row with empty elements. Rows in orbits.csv are
+appended. `force` recomputes objects already in orbits.csv and replaces their
+rows. `all force` rewrites orbits.csv.
 """
 
 import gzip
@@ -44,6 +47,10 @@ MPCORB_COLSPECS = {
     "designation": (166, 194),  # readable designation, e.g. "(1) Ceres"
 }
 ELEMENTS = ["a", "e", "q", "incl", "node", "peri", "M"]
+# MPC Gaussian gravitational constant, au^(3/2) / day. mu = k^2.
+MPC_K = 0.01720209895
+MPC_MU = MPC_K ** 2
+ORBIT_COLUMNS = ELEMENTS + ["norb", "Porb"]
 OUT_DIR = "outputs/orbits"
 RESULTS_CSV = f"{OUT_DIR}/orbits.csv"
 LOG_FILE = f"{OUT_DIR}/orbits.log"
@@ -52,7 +59,7 @@ RESULTS_COLUMNS = [
     "provid_mpc",
     "permid",
     "epoch_tdb",
-] + ELEMENTS
+] + ORBIT_COLUMNS
 
 # ---------------------------------------------------------------------------
 # MPCORB helpers
@@ -95,8 +102,8 @@ def load_mpcorb_elements(path):
     Returns
     -------
     DataFrame
-        Index designation; columns epoch_tdb, a, e, q, incl, node, peri, M
-        (au and degrees).
+        Index designation; columns epoch_tdb, a, e, q, incl, node, peri, M,
+        norb and Porb (au, degrees, rad/d and day).
 
     Examples
     --------
@@ -127,7 +134,14 @@ def load_mpcorb_elements(path):
     epochs = {p: unpack_epoch(p) for p in mpcorb["epoch_packed"].dropna().unique()}
     mpcorb["epoch_tdb"] = mpcorb["epoch_packed"].map(epochs)
     mpcorb["q"] = mpcorb["a"] * (1 - mpcorb["e"])
-    return mpcorb.set_index("designation")[["epoch_tdb"] + ELEMENTS]
+    # --> Mean motion and orbital period from the MPC mu, for a > 0.
+    a = pd.to_numeric(mpcorb["a"], errors="coerce").to_numpy(float)
+    elliptic = np.isfinite(a) & (a > 0)
+    norb = np.full(len(mpcorb), np.nan)
+    norb[elliptic] = np.sqrt(MPC_MU / a[elliptic] ** 3)
+    mpcorb["norb"] = norb
+    mpcorb["Porb"] = np.where(elliptic, 2.0 * np.pi / norb, np.nan)
+    return mpcorb.set_index("designation")[["epoch_tdb"] + ORBIT_COLUMNS]
 
 # ---------------------------------------------------------------------------
 # Science: one asteroid
@@ -146,8 +160,8 @@ def mvroc_orbit_asteroid(match, mpcorb):
     -------
     dict
         provid_vro, provid_mpc, permid, epoch_tdb, a, e, q, incl, node,
-        peri, M. Epoch and elements are empty (NaN) if provid_mpc has no
-        orbit in MPCORB.
+        peri, M, norb, Porb. Epoch and elements are empty (NaN) if
+        provid_mpc has no orbit in MPCORB.
 
     Examples
     --------
@@ -163,7 +177,7 @@ def mvroc_orbit_asteroid(match, mpcorb):
     if match["provid_mpc"] in mpcorb.index:
         row.update(mpcorb.loc[match["provid_mpc"]].to_dict())
     else:
-        row.update({col: np.nan for col in ["epoch_tdb"] + ELEMENTS})
+        row.update({col: np.nan for col in ["epoch_tdb"] + ORBIT_COLUMNS})
     return row
 
 def print_orbit(row):
@@ -190,7 +204,7 @@ def print_orbit(row):
       a    = 2.30064950 au
       ...
     """
-    units = {"a": "au", "q": "au", "e": ""}
+    units = {"a": "au", "q": "au", "e": "", "norb": "rad/d", "Porb": "d"}
     print()
     print("====================")
     print(f"Orbit of {row['provid_vro']}")
@@ -201,7 +215,7 @@ def print_orbit(row):
         print("  No orbit in MPCORB (empty elements)")
         return
     print(f"  epoch: {row['epoch_tdb']} TDB")
-    for col in ELEMENTS:
+    for col in ORBIT_COLUMNS:
         print(f"  {col:<4} = {float(row[col]):.8f} {units.get(col, 'deg')}")
 
 # ---------------------------------------------------------------------------
@@ -225,11 +239,15 @@ def mvroc_orbits():
       1981_US22 (underscores are turned into spaces).
     * all - every object of crossmatches.csv (skipping those already in
       orbits.csv).
+    * force - recompute objects already in orbits.csv and replace their
+      rows. With all, orbits.csv is rewritten.
 
     Examples
     --------
     python orbits.py "1981 US22"
+    python orbits.py "1981 US22" force
     python orbits.py all
+    python orbits.py all force
 
     Inputs
     ------
@@ -255,12 +273,16 @@ def mvroc_orbits():
     """
 
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python orbits.py "<provid>" | python orbits.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python orbits.py "<provid>" | python orbits.py all | '
+            "python orbits.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -276,13 +298,10 @@ def mvroc_orbits():
     log = open(LOG_FILE, "a", encoding="utf-8")
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
-    # --> Initialize the results CSV if it doesn't exist.
-    if not os.path.isfile(RESULTS_CSV):
-        pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
-        print(f"Created {RESULTS_CSV}")
-
-    # --> Never append to a CSV written with other columns (e.g. an old file).
-    mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)
+    # --> Create the results CSV, or let all force rewrite a different header.
+    mv.prepare_results_csv(
+        RESULTS_CSV, RESULTS_COLUMNS, rebuild=force and target.lower() == "all"
+    )
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
     t0 = time.perf_counter()
@@ -303,10 +322,15 @@ def mvroc_orbits():
         if matches.empty:
             raise SystemExit(f"Provid not found in crossmatches.csv: {target}")
 
-    # --> Skip the objects already in orbits.csv.
+    # --> Skip the objects already in orbits.csv, unless force repeats them.
     done = mv.provids_in_outputs(RESULTS_CSV, "provid_vro")
-    todo = matches[~matches["provid_vro"].isin(done)]
+    if force:
+        todo = matches
+    else:
+        todo = matches[~matches["provid_vro"].isin(done)]
     print(f"  {len(todo):,} to process, {len(matches) - len(todo):,} already in orbits.csv")
+    if force:
+        print("  force: objects already in orbits.csv are recomputed")
 
     # --> Single object already done: show its row from orbits.csv.
     if todo.empty and target.lower() != "all":
@@ -327,12 +351,28 @@ def mvroc_orbits():
     rows = [mvroc_orbit_asteroid(match, mpcorb) for match in todo.to_dict("records")]
     table = pd.DataFrame(rows, columns=RESULTS_COLUMNS)
     table["permid"] = table["permid"].astype("Int64")
-    table.to_csv(RESULTS_CSV, mode="a", header=False, index=False)
+    # --> force replaces previous rows; all force rewrites the catalogue.
+    if force and target.lower() == "all":
+        table.to_csv(RESULTS_CSV, index=False)
+        written = f"Wrote {len(table):,} rows to {RESULTS_CSV}"
+    elif force:
+        mv.replace_provid_rows(
+            RESULTS_CSV,
+            table["provid_vro"],
+            table,
+            RESULTS_COLUMNS,
+            column="provid_vro",
+            dtype={"permid": "Int64"},
+        )
+        written = f"Replaced {len(table):,} rows in {RESULTS_CSV}"
+    else:
+        table.to_csv(RESULTS_CSV, mode="a", header=False, index=False)
+        written = f"Appended: {len(table):,} rows to {RESULTS_CSV}"
 
     # --> Single object: show its elements.
     if target.lower() != "all":
         print_orbit(table.iloc[0])
-        print(f"  Appended to {RESULTS_CSV}")
+        print(f"  {written}")
         print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
         return
 
@@ -347,7 +387,7 @@ def mvroc_orbits():
     print(f"  Without MPC orbit (empty elements): {len(no_orbit):,}")
     print(f"  Distinct MPC objects: {table['provid_mpc'].nunique():,}")
     print(f"  Epochs: {table['epoch_tdb'].value_counts().head(3).to_dict()}")
-    print(f"  Appended: {len(table):,} rows to {RESULTS_CSV}")
+    print(f"  {written}")
     if no_orbit:
         print(f"  Without orbit (first 20): {no_orbit[:20]}")
     print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")

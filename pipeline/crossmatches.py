@@ -10,13 +10,14 @@ Usage (always from the pipeline/ directory):
     python crossmatches.py "2026 DO29"
     python crossmatches.py 2026_DO29
     python crossmatches.py all
+    python crossmatches.py all force
 
 For every Rubin object (provid_vro) finds the designation of the same object
 in the MPC orbit catalogue (provid_mpc, e.g. "(1) Ceres", "(800001) 2013 YW88"
 or "2021 AQ"). Search order: permid in MPCORB, provid in MPCORB, provid among
 the other designations of MPCORB, and finally the MPC Designation Identifier
-API. Rows in crossmatches.csv are always appended - delete the CSV yourself
-to rebuild the cross-match from scratch (e.g. after a new MPCORB download).
+API. Rows in crossmatches.csv are appended. `force` recomputes objects already
+in crossmatches.csv and replaces their rows. `all force` rewrites the file.
 """
 
 import gzip
@@ -287,7 +288,7 @@ def api_designation(answer, keys):
         return f"({permid}) {answer['name'] or provid}", False
     return provid, False
 
-def print_crossmatch(provid, table, written=True):
+def print_crossmatch(provid, table, written=True, action="Appended to"):
     """Print the cross-match of one Rubin object and its Rubin aliases.
 
     Parameters
@@ -330,7 +331,7 @@ def print_crossmatch(provid, table, written=True):
     aliases = table.loc[table["provid_mpc"] == row["provid_mpc"], "provid_vro"]
     print(f"  Rubin ids for this MPC object: {len(aliases)} ({', '.join(aliases)})")
     if written:
-        print(f"  Appended to {RESULTS_CSV}")
+        print(f"  {action} {RESULTS_CSV}")
     else:
         print(f"  Already in {RESULTS_CSV}")
 
@@ -408,11 +409,15 @@ def mvroc_crossmatches():
       (underscores are turned into spaces).
     * all - every Rubin object with a provid (skipping those already in
       crossmatches.csv).
+    * force - recompute objects already in crossmatches.csv and replace
+      their rows. With all, crossmatches.csv is rewritten.
 
     Examples
     --------
     python crossmatches.py "2026 DO29"
+    python crossmatches.py "2026 DO29" force
     python crossmatches.py all
+    python crossmatches.py all force
 
     Inputs
     ------
@@ -446,12 +451,16 @@ def mvroc_crossmatches():
     """
 
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python crossmatches.py "<provid>" | python crossmatches.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python crossmatches.py "<provid>" | '
+            "python crossmatches.py all | python crossmatches.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -467,13 +476,10 @@ def mvroc_crossmatches():
     log = open(LOG_FILE, "a", encoding="utf-8")
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
-    # --> Initialize the results CSV if it doesn't exist.
-    if not os.path.isfile(RESULTS_CSV):
-        pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
-        print(f"Created {RESULTS_CSV}")
-
-    # --> Never append to a CSV written with other columns (e.g. an old file).
-    mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)
+    # --> Create the results CSV, or let all force rewrite a different header.
+    mv.prepare_results_csv(
+        RESULTS_CSV, RESULTS_COLUMNS, rebuild=force and target.lower() == "all"
+    )
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
     t0 = time.perf_counter()
@@ -537,17 +543,41 @@ def mvroc_crossmatches():
         "size"
     )
 
-    # --> Append only the selected objects not yet in crossmatches.csv.
+    # --> Write the selected objects. force replaces rows already stored.
     done = mv.provids_in_outputs(RESULTS_CSV, "provid_vro")
-    new = table[
-        table["provid_vro"].isin(selected["provid"])
-        & ~table["provid_vro"].isin(done)
-    ]
-    new.to_csv(RESULTS_CSV, mode="a", header=False, index=False)
+    selected_rows = table[table["provid_vro"].isin(selected["provid"])]
+    if force and target.lower() == "all":
+        selected_rows.to_csv(RESULTS_CSV, index=False)
+        new = selected_rows
+        write_note = f"Wrote: {len(new):,}"
+    elif force:
+        if not selected_rows.empty:
+            mv.replace_provid_rows(
+                RESULTS_CSV,
+                selected_rows["provid_vro"],
+                selected_rows,
+                RESULTS_COLUMNS,
+                column="provid_vro",
+                dtype={"permid": "Int64"},
+            )
+        new = selected_rows
+        write_note = f"Replaced: {len(new):,}"
+    else:
+        new = selected_rows[~selected_rows["provid_vro"].isin(done)]
+        new.to_csv(RESULTS_CSV, mode="a", header=False, index=False)
+        write_note = (
+            f"Appended: {len(new):,}, already in "
+            f"{os.path.basename(RESULTS_CSV)}: {len(selected_rows) - len(new):,}"
+        )
 
     # --> Single object: show its cross-match.
     if target.lower() != "all":
-        print_crossmatch(target, table, written=not new.empty)
+        print_crossmatch(
+            target,
+            table,
+            written=force or not new.empty,
+            action="Replaced in" if force else "Appended to",
+        )
         print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
         return
 
@@ -574,10 +604,7 @@ def mvroc_crossmatches():
         f"({len(aliases):,} provid_vro)"
     )
     print(f"  Match kind: {table['match_kind'].value_counts().to_dict()}")
-    print(
-        f"  Appended: {len(new):,}, already in "
-        f"{os.path.basename(RESULTS_CSV)}: {len(table) - len(new):,}"
-    )
+    print(f"  {write_note}")
     if unmatched:
         print(f"  Unmatched (first 20): {unmatched[:20]}")
     print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")

@@ -31,8 +31,11 @@ pipeline/inputs/*
 **/*.backup
 
 # Pipeline stage outputs stay local. Nothing under pipeline/outputs/ is
-# published on GitHub. Exported products go to products/, and to
-# gdrive-repo/mvroc-pipeline-data/outputs when that export is made.
+# published on GitHub. The master copy keeps .lock_master and packs outputs
+# into mvroc_pipeline_outputs.tar.gz for Google Drive.
+.lock_master
+**/.lock_master
+pipeline/mvroc_pipeline_outputs.tar.gz
 pipeline/outputs/
 pipeline/outputs/**
 
@@ -40,3 +43,6 @@ pipeline/outputs/**
 code/carruba_comparison/
 
 paper/*
+# Local paper update script. Never commit to GitHub.
+products/.bin/
+products/.bin/**

@@ -12,6 +12,7 @@ Usage (always from the pipeline/ directory):
     python mois.py "1981 US22"
     python mois.py 1981_US22
     python mois.py all
+    python mois.py all force
 
 An object of the original list is a MOI when it meets the quality cuts.
 It needs Nobs >= 100 in inputs/obs_sbn_X05_full.parquet and a row in
@@ -320,11 +321,14 @@ def mvroc_mois():
     * all - every object of the original observation list. Rewrites
       outputs/mois/mois.parquet with the observations of the selected
       objects.
+    * force - accepted with one provid or with all. `all` already
+      rewrites mois.parquet.
 
     Examples
     --------
     python mois.py "1981 US22"
     python mois.py all
+    python mois.py all force
 
     Inputs
     ------
@@ -353,12 +357,16 @@ def mvroc_mois():
     """
 
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python mois.py "<provid>" | python mois.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python mois.py "<provid>" | python mois.py all | '
+            "python mois.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -376,6 +384,8 @@ def mvroc_mois():
 
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
+    if force:
+        print("force: the MOI selection is recomputed")
     t0 = time.perf_counter()
 
     # --> Count the observations of the original list.

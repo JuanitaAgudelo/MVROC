@@ -100,13 +100,13 @@ Un pipeline para el análisis fotométrico y dinámico de SB en la era de VRO
 
 8. **Selección de las curvas de luz que revelan rotación**. Aquí es donde puede usarse la OI y la IA. 
 
-   8.1. OI: Mirar las curvas folded de todos los períodos por objeto. Se marcan los objetos cuyas curvas muestran rotación y pasan al MOC.
+   8.1. OI: Mirar las curvas folded de todos los períodos por objeto. Se marcan los objetos cuyas curvas muestran rotación y pasan al MIC.
 
-   Archivos: 'db_mvroc_moc': MVROC Objects with Candidate light-curves
+   Archivos: 'db_mvroc_mic': MVROC Objects in Catalog
 
    8.2. IA: Entrenar un algoritmo para que de alguna manera saque las mejores curvas.
 
-9. **Generación de los períodos detectados**. Después del MOC se eligen las soluciones, también por inspección visual. Para cada objeto se revisan los períodos candidatos y se conservan los que pliegan bien los datos. Cada período elegido lleva una multiclasificación: una o más etiquetas que dicen cómo pliega.
+9. **Generación de los períodos detectados**. Después del MIC se eligen las soluciones, también por inspección visual. Para cada objeto se revisan los períodos candidatos y se conservan los que pliegan bien los datos. Cada período elegido lleva una multiclasificación: una o más etiquetas que dicen cómo pliega.
 
    - **clean-fold** (c): poca dispersión; los puntos siguen bien el modelo de dos picos.
    - **scattered** (s): errores grandes o mucha dispersión; la forma de la curva se reconoce.

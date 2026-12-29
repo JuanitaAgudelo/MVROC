@@ -1,0 +1,13 @@
+1	excluded	e
+2	uncertain	u
+3	clean-fold	c
+4	noisy	n
+5	scattered	s
+6	undersampled	d
+7	phase-incomplete	p
+8	contaminated	x
+9	misaligned	m
+10	non-harmonic	h
+11	jpl-sbdb	j
+12	green	g
+13	clustered	r

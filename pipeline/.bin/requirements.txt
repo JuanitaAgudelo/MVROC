@@ -8,3 +8,5 @@ scipy
 pillow
 gdown
 spiceypy
+rebound
+space-classy

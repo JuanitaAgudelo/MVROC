@@ -3,13 +3,14 @@
 
 Stage: taxonomies
 Upstream: solutions (outputs/solutions/solutions.csv)
-Downstream: mvroc
+Downstream: shapefits
 
 Usage (always from the pipeline/ directory):
 
     python taxonomies.py "1972 TC2"
     python taxonomies.py 1972_TC2
     python taxonomies.py all
+    python taxonomies.py all force
 
 Reads the colors g-r, r-i, i-z and their errors of each solution from
 outputs/solutions/solutions.csv. For every solution: reflectances R_g, R_r,
@@ -18,8 +19,10 @@ weighted straight-line fit anchored at R_g = 1, (i-z)' = (i-z)_ast -
 (i-z)_sun, and class from the boxes of Carruba et al. (2026) with Monte
 Carlo probabilities (method of code/taxonomies_classification.ipynb).
 Writes outputs/taxonomies/: taxonomies.csv,
-taxonomies_figures/*_taxonomy.webp, taxonomies_figures/taxonomies_overview.webp
-and taxonomies.log. One CSV row per solution.
+taxonomies_figures/*_taxonomy.webp and taxonomies.log. One CSV row per
+solution. `force` repeats an asteroid already listed in taxonomies.csv
+and replaces its rows and figure. The catalogue overview figure is
+written by products.py.
 """
 
 import os
@@ -43,7 +46,6 @@ OUT_DIR = "outputs/taxonomies"
 FIG_DIR = f"{OUT_DIR}/taxonomies_figures"
 RESULTS_CSV = f"{OUT_DIR}/taxonomies.csv"
 LOG_FILE = f"{OUT_DIR}/taxonomies.log"
-OVERVIEW_FIG = f"{FIG_DIR}/taxonomies_overview.webp"
 UPSTREAM_CSV = mv.SOLUTIONS_CSV
 UPSTREAM_COLUMNS = [
     "provid",
@@ -118,7 +120,6 @@ LABEL_POS = {
     "X": (3.0, 0.12),
 }
 SOL_COLORS = ["#C0392B", "#1F5FA8", "#117733", "#E69F00"]
-NOCLASS_COLORS = {INDETERMINATE: "#7B3294", UNCLASSIFIED: "#111111"}
 IZ_LABEL = r"$(i-z)' = (i-z)_{ast} - (i-z)_\odot$ [mag] (LSST)"
 
 RESULTS_COLUMNS = [
@@ -757,94 +758,10 @@ def mvroc_taxonomy_plot(provid, rows, label):
     print(f"  taxonomy: {path}")
     return path
 
-def mvroc_taxonomy_overview_plot(df):
-    """Overview of every classified solution in taxonomies.csv.
-
-    Top: solutions of the asteroids with the same class in every solution,
-    colored by class. Bottom: indeterminate and unclassified solutions.
-
-    Parameters
-    ----------
-    df : DataFrame
-        taxonomies.csv rows with taxonomy_lsst != no data and an object_class
-        column (class of the asteroid).
-
-    Returns
-    -------
-    str
-        Path of the saved WebP figure.
-
-    Examples
-    --------
-    >>> data = print_taxonomies_summary(pd.read_csv(RESULTS_CSV))
-    >>> mvroc_taxonomy_overview_plot(data)
-    Overview: outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp
-    'outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp'
-    """
-    fig, (ax, axn) = plt.subplots(2, 1, figsize=(12, 14), layout="constrained")
-
-    # --> Top: asteroids with one class in every solution.
-    cons = df[df["object_class"].isin(CLASSES)]
-    taxonomy_plane(ax, cons["slope_lsst"], cons["i_z"])
-    for cls in sorted(cons["taxonomy_lsst"].unique()):
-        part = cons[cons["taxonomy_lsst"] == cls]
-        ax.errorbar(
-            part["slope_lsst"],
-            part["i_z"],
-            xerr=part["slope_lsst_err"],
-            yerr=part["i_z_err"],
-            fmt="o",
-            ms=8,
-            color=CLASS_COLORS[cls],
-            mec="k",
-            mew=0.6,
-            elinewidth=0.8,
-            alpha=0.9,
-            zorder=4,
-            label=f"{cls} ({part['provid'].nunique()} asteroids, {len(part)} solutions)",
-        )
-    ax.set_title(
-        "MVROC: same class in every solution "
-        f"({cons['provid'].nunique()} asteroids)",
-        fontsize=14,
-    )
-    ax.legend(loc="lower left", fontsize=11, framealpha=0.9)
-
-    # --> Bottom: solutions with no class.
-    noclass = df[df["taxonomy_lsst"].isin(NOCLASS_COLORS)]
-    taxonomy_plane(axn, noclass["slope_lsst"], noclass["i_z"])
-    for cls, color in NOCLASS_COLORS.items():
-        part = noclass[noclass["taxonomy_lsst"] == cls]
-        axn.errorbar(
-            part["slope_lsst"],
-            part["i_z"],
-            xerr=part["slope_lsst_err"],
-            yerr=part["i_z_err"],
-            fmt="o",
-            ms=8,
-            color=color,
-            mec="k",
-            mew=0.6,
-            elinewidth=0.8,
-            alpha=0.85,
-            zorder=4,
-            label=f"{cls} ({part['provid'].nunique()} asteroids, {len(part)} solutions)",
-        )
-    axn.set_title(
-        f"MVROC: indeterminate and unclassified solutions ({len(noclass)} of {len(df)})",
-        fontsize=14,
-    )
-    axn.legend(loc="lower left", fontsize=11, framealpha=0.9)
-    fig.suptitle("MVROC taxonomies (Carruba et al. 2026 boxes, LSST)", fontsize=15)
-
-    mv.save_figure(fig, OVERVIEW_FIG)
-    print(f"Overview: {OVERVIEW_FIG}")
-    return OVERVIEW_FIG
-
 # ---------------------------------------------------------------------------
 # Science: one asteroid
 # ---------------------------------------------------------------------------
-def mvroc_taxonomy_asteroid(sols, provid, qplot=True):
+def mvroc_taxonomy_asteroid(sols, provid, qplot=True, write_csv=True):
     """Classify every solution of one asteroid and append them to the CSV.
 
     Parameters
@@ -856,6 +773,9 @@ def mvroc_taxonomy_asteroid(sols, provid, qplot=True):
     qplot : bool, optional
         If True (default), write the taxonomy figure when at least one
         solution has g-r, r-i and i-z.
+    write_csv : bool, optional
+        If True (default), append the result rows to taxonomies.csv.
+        force passes False and replaces the previous rows afterwards.
 
     Returns
     -------
@@ -895,9 +815,10 @@ def mvroc_taxonomy_asteroid(sols, provid, qplot=True):
         mvroc_taxonomy_plot(provid, with_data, label)
 
     # --> One CSV row per solution (no data rows included).
-    pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
-        RESULTS_CSV, mode="a", header=False, index=False
-    )
+    if write_csv:
+        pd.DataFrame(rows, columns=RESULTS_COLUMNS).to_csv(
+            RESULTS_CSV, mode="a", header=False, index=False
+        )
     return rows
 
 # ---------------------------------------------------------------------------
@@ -958,7 +879,7 @@ def mvroc_taxonomies():
 
     Stage: taxonomies
     Upstream: solutions
-    Downstream: mvroc
+    Downstream: shapefits
 
     Command-line
     ------------
@@ -966,13 +887,17 @@ def mvroc_taxonomies():
 
     * provid - one asteroid name, e.g. "1972 TC2" or 1972_TC2
     * all - process every asteroid listed in solutions.csv and write the
-      catalogue summary and overview figure
+      catalogue summary
+    * force - repeat an asteroid already listed in taxonomies.csv.
+      The previous rows and figure of that asteroid are replaced.
 
     Examples
     --------
     python taxonomies.py "1972 TC2"
     python taxonomies.py 1972_TC2
+    python taxonomies.py "1972 TC2" force
     python taxonomies.py all
+    python taxonomies.py all force
 
     Inputs
     ------
@@ -987,8 +912,6 @@ def mvroc_taxonomies():
         class probabilities (no data when a color is missing).
     outputs/taxonomies/taxonomies_figures/<provid>_taxonomy.webp
         Taxonomy plane and reflectance fit of every solution.
-    outputs/taxonomies/taxonomies_figures/taxonomies_overview.webp
-        Classified solutions of the whole catalogue (written with all).
     outputs/taxonomies/taxonomies.log
         Same text as the terminal.
 
@@ -997,12 +920,16 @@ def mvroc_taxonomies():
     None
     """
     # --> Check command-line arguments.
-    if len(sys.argv) != 2:
-        print('Usage: python taxonomies.py "<provid>" | python taxonomies.py all')
+    parsed = mv.read_provid_cli([arg.strip() for arg in sys.argv[1:]])
+    if parsed is None:
+        print(
+            'Usage: python taxonomies.py "<provid>" | python taxonomies.py all | '
+            "python taxonomies.py all force"
+        )
         raise SystemExit(2)
+    target, force = parsed
 
     # --> Get the target provid.
-    target = sys.argv[1].strip()
     if target.lower() != "all":
         target = target.replace("_", " ")
 
@@ -1017,15 +944,13 @@ def mvroc_taxonomies():
             f"Missing upstream solutions CSV: {UPSTREAM_CSV}\n"
             "Run the solutions stage first (python solutions.py all)."
         )
-    # --> Initialize the results CSV if it doesn't exist, else check its header.
-    if os.path.isfile(RESULTS_CSV):
-        mv.check_results_header(RESULTS_CSV, RESULTS_COLUMNS)
-    else:
-        pd.DataFrame(columns=RESULTS_COLUMNS).to_csv(RESULTS_CSV, index=False)
-        print(f"Created {RESULTS_CSV}")
+    # --> Create the results CSV and check its header.
+    mv.prepare_results_csv(RESULTS_CSV, RESULTS_COLUMNS)
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
     print(f"Upstream: {UPSTREAM_CSV}")
+    if force:
+        print("force: asteroids already in taxonomies.csv are recomputed")
 
     # --> Solutions to classify = those listed in solutions.csv.
     upstream = pd.read_csv(UPSTREAM_CSV)
@@ -1049,12 +974,22 @@ def mvroc_taxonomies():
     skipped = []
 
     for i, (provid, sols) in enumerate(groups, start=1):
-        if provid in done:
+        already = provid in done
+        if already and not force:
             print(f"{provid}: already in taxonomies.csv, skip")
             skipped.append(provid)
             continue
         # --> Classify every solution of this asteroid.
-        rows = mvroc_taxonomy_asteroid(sols, provid)
+        if force and already:
+            print(f"{provid}: force, repeating the taxonomy")
+            figure = f"{FIG_DIR}/{mv.slug(provid)}_taxonomy.webp"
+            if os.path.isfile(figure):
+                os.remove(figure)
+        rows = mvroc_taxonomy_asteroid(
+            sols, provid, write_csv=not (force and already)
+        )
+        if force and already and rows:
+            mv.replace_provid_rows(RESULTS_CSV, [provid], rows, RESULTS_COLUMNS)
         done.add(provid)
         if any(row["taxonomy_lsst"] != NO_DATA for row in rows):
             classified.append(provid)
@@ -1071,11 +1006,10 @@ def mvroc_taxonomies():
     print(f"No data: {len(no_data)}")
     print(f"Skipped: {len(skipped)}")
 
-    # --> Catalogue summary and overview figure over the whole CSV.
+    # --> Catalogue summary over the whole CSV. The overview figure is
+    #     written by products.py.
     if target.lower() == "all":
-        data = print_taxonomies_summary(pd.read_csv(RESULTS_CSV))
-        if not data.empty:
-            mvroc_taxonomy_overview_plot(data)
+        print_taxonomies_summary(pd.read_csv(RESULTS_CSV))
     print(f"Done in {(time.perf_counter() - t0) / 60.0:.1f} m -> {OUT_DIR}")
 
 if __name__ == "__main__":

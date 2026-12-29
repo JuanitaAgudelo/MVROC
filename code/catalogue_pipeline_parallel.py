@@ -61,7 +61,7 @@ def choose_selection(cli_provids):
         # cp.select_provid_literature()
         # cp.select_provid_literature_selrule()
         # cp.select_provid_MOI()
-        # cp.select_MOC_solutions()
+        # cp.select_MIC_solutions()
         # cp.select_provid_mvroc_moi()
         cp.select_provid_mvroc_moi_greenstreet()
     )

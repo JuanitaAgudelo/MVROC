@@ -6,7 +6,7 @@ select_provid_list(), select_provid_rotation(), select_provid_rotfold(),
 select_provid_medellin(), select_provid_nobs(), select_provid_revisit(),
 select_provid_updateH(), select_provid_twoprov(), select_provid_literature(),
 select_provid_literature_selrule(), select_provid_MOI(),
-select_MOC_solutions(), select_provid_mvroc_moi(), or
+select_MIC_solutions(), select_provid_mvroc_moi(), or
 select_provid_mvroc_moi_greenstreet(). The active one is the call at the
 start of main().
 
@@ -25,7 +25,7 @@ Writes, into figall/, as WebP at half the previous resolution:
   <provid>_multiband_photometry_compare.webp
   <provid>_multiband_photometry_nightalias.webp
   <provid>_multiband_photometry_compare_literature.webp
-  <provid>_folding_solution.webp          (select_MOC_solutions / select_provid_MOI)
+  <provid>_folding_solution.webp          (select_MIC_solutions / select_provid_MOI)
   <provid>_phase_shape_fit_sol<N>.webp   (select_provid_MOI shape_fit_solution)
   <provid>_justfold.webp
   <provid>_phase_spheres_fit.webp
@@ -5652,7 +5652,7 @@ def process(
                     and "q_sph" in df_csv.columns
                 )
             elif "folding_solution" in analysis:
-                # Fold-only MOC report: solution_id + fold metrics (no epoch/n_obs).
+                # Fold-only MIC report: solution_id + fold metrics (no epoch/n_obs).
                 csv_ok = (
                     (df_csv["provid"].astype(str) == str(provid)).any()
                     and "solution_id" in df_csv.columns
@@ -6257,7 +6257,7 @@ def get_analysis_columns(analysis, rows=None):
         "spectrum",
     }
     # One row per retained MVROC period (fold metrics ± shape). Used by
-    # select_MOC_solutions (fold only) and select_provid_MOI (fold + shape).
+    # select_MIC_solutions (fold only) and select_provid_MOI (fold + shape).
     moi_report = (
         not other_row
         and (
@@ -7773,8 +7773,8 @@ def select_provid_mvroc_moi_greenstreet(n_min=1, Nb=3):
     return selected, df_set, df_rot, analysis, missing
 
 
-def select_MOC_solutions(Nb=3):
-    """MOC solutions: fold every retained period into figures_mvroc_sol.
+def select_MIC_solutions(Nb=3):
+    """MIC solutions: fold every retained period into figures_mvroc_sol.
 
     Reads provids and periods from figures/figures_MOI/solutions.csv. Runs
     observations + folding_solution only (no shape fits). Figures and the
@@ -7802,7 +7802,7 @@ def select_MOC_solutions(Nb=3):
     wanted_set = set(wanted)
     n_sol = int(solutions["solutions"].astype(str).str.split("/").map(len).sum())
     print(
-        f"MOC solutions folding list: {len(wanted)} asteroids, "
+        f"MIC solutions folding list: {len(wanted)} asteroids, "
         f"{n_sol} MVROC solutions from {MOI_SOLUTIONS.name}"
     )
 
@@ -7821,10 +7821,10 @@ def select_MOC_solutions(Nb=3):
     missing = [p for p in wanted if p not in present]
     if missing:
         print(
-            f"  {len(missing)} MOC asteroids have no photometry in the observation set"
+            f"  {len(missing)} MIC asteroids have no photometry in the observation set"
         )
     if selected.empty:
-        raise SystemExit("No MOC asteroids found in the observation set.")
+        raise SystemExit("No MIC asteroids found in the observation set.")
 
     selected.attrs["missing"] = missing
     selected.attrs["exclude_lx"] = EXCLUDE_LX
@@ -7834,7 +7834,7 @@ def select_MOC_solutions(Nb=3):
     df_set = df_set[df_set["provid"].isin(selected["provid"])].copy()
     n_in_sel = int(selection["provid"].isin(wanted_set).sum())
     print(
-        f"{len(selected)} MOC asteroids selected for folding "
+        f"{len(selected)} MIC asteroids selected for folding "
         f"({n_in_sel} also listed in {MOI_SELECTION.name}) → {fig_dir}"
     )
     return selected, df_set, df_lit, analysis, missing
@@ -7849,7 +7849,7 @@ def select_provid_MOI(Nb=3):
     The results CSV has one row per MVROC solution (solution_id + fold metrics
     + shape params); no literature rows and no epoch/n_obs columns.
 
-    For fold-only (no shape), use select_MOC_solutions → figures_mvroc_sol.
+    For fold-only (no shape), use select_MIC_solutions → figures_mvroc_sol.
     """
     fig_dir = ROOT / "figures/figures_MOI_folding"
     set_fig_dir(fig_dir)
@@ -8073,7 +8073,7 @@ def _main(t_start):
         # select_provid_twoprov: dual MPC provids merged, combined n_obs >= 100
         # select_provid_literature: Greenstreet (combined n_obs) + SBDB rot_per, n_obs >= 100
         # select_provid_literature_selrule: lit↔alias + nobs selrule-keep, literature+selrule
-        # select_MOC_solutions: figures_MOI/solutions.csv → fold only → figures_mvroc_sol
+        # select_MIC_solutions: figures_MOI/solutions.csv → fold only → figures_mvroc_sol
         # select_provid_MOI: figures_MOI/solutions.csv → folding + shape_fit
         # select_provid_mvroc_moi: pipeline products (state H + moi obs) → figures_mvroc_moi
         # select_provid_mvroc_moi_greenstreet: Greenstreet gaps → figures_mvroc_moi
@@ -8091,7 +8091,7 @@ def _main(t_start):
             # select_provid_literature()
             # select_provid_literature_selrule()
             # select_provid_MOI()
-            # select_MOC_solutions()
+            # select_MIC_solutions()
             # select_provid_mvroc_moi()
             select_provid_mvroc_moi_greenstreet()
         )
