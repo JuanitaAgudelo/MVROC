@@ -1,0 +1,39 @@
+# Our first workflow: say hello and check that the pipeline scripts have valid syntax.
+name: Hello pipeline
+
+# WHEN it runs
+on:
+  workflow_dispatch:        # by hand, with the "Run workflow" button
+  push:                     # automatically, on a push to main that changes...
+    branches: [main]
+    paths:
+      - "pipeline/**.py"    # ...a pipeline script
+      - ".github/workflows/hello-pipeline.yml"  # ...or this file
+
+# What the workflow may do in the repo: only read it
+permissions:
+  contents: read
+
+# WHAT it runs
+jobs:
+  check-syntax:
+    runs-on: ubuntu-latest  # a new, empty Linux machine provided by GitHub
+    timeout-minutes: 10     # stop if something hangs
+
+    steps:
+      - name: Say hello
+        run: echo "Hello from GitHub Actions! Branch ${{ github.ref_name }}"
+
+      - name: Download the pipeline folder
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: pipeline  # skip the rest of the repo, it is large
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check the syntax of all pipeline scripts
+        working-directory: pipeline
+        run: python -m compileall -q .
