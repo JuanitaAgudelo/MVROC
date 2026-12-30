@@ -26,8 +26,9 @@ pipeline/gdrive-repo
 *.parquet
 # Large raw inputs under pipeline/inputs/.
 *.dat.gz
-pipeline/inputs
 pipeline/inputs/*
+# Exception: the SPICE kernels are published on GitHub.
+!pipeline/inputs/kernels/
 **/*.backup
 
 # Pipeline stage outputs stay local. Nothing under pipeline/outputs/ is
@@ -39,8 +40,11 @@ pipeline/mvroc_pipeline_outputs.tar.gz
 pipeline/outputs/
 pipeline/outputs/**
 
+# Smoke test stays local. Never commit to GitHub.
+pipeline/smoke/
+
 # Private comparison with Carruba et al. (2026) and DES (notebooks, figures, comparison-only functions).
-code/carruba_comparison/
+code/literature_comparison/
 
 paper/*
 # Local paper update script. Never commit to GitHub.
