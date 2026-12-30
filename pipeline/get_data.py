@@ -45,6 +45,7 @@ import os
 import shutil
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -73,9 +74,10 @@ RUBIN_BASE = "gs://asteroid-institute-public/production/rubin/mpc/obs_sbn"
 MPCORB_URL = "https://minorplanetcenter.net/Extended_Files/mpcorb_extended.dat.gz"
 USER_AGENT = "mvroc-get-data"
 TIMEOUT = 120  # seconds per request
+HEAD_TIMEOUT = 30  # seconds per HEAD request (headers only)
 CHUNK = 8 * 1024 * 1024  # bytes per read
 N_WORKERS = 8  # parallel partition downloads
-N_TRIES = 3  # attempts per download
+N_TRIES = 3  # attempts per download or HEAD request
 BATCH = 500_000  # rows per batch when streaming parquet files
 DUP_TIME = "10ms"  # duplicate key: obstime rounded to 10 ms
 DUP_DEG = 1e-4  # duplicate key: ra and dec rounded to 1e-4 deg (0.36 arcsec)
@@ -103,7 +105,7 @@ def gs_to_https(uri):
     """
     return uri.replace("gs://", "https://storage.googleapis.com/", 1)
 
-def http_request(url, method="GET"):
+def http_request(url, method="GET", timeout=TIMEOUT):
     """Open an HTTP request with the stage User-Agent and timeout.
 
     Parameters
@@ -112,6 +114,8 @@ def http_request(url, method="GET"):
         Address to open.
     method : str
         HTTP method, GET or HEAD.
+    timeout : float
+        Seconds to wait for the server.
 
     Returns
     -------
@@ -125,7 +129,7 @@ def http_request(url, method="GET"):
     200
     """
     req = urllib.request.Request(url, method=method, headers={"User-Agent": USER_AGENT})
-    return urllib.request.urlopen(req, timeout=TIMEOUT)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 def http_json(url):
     """GET a JSON document.
@@ -854,12 +858,45 @@ def mvroc_rubin_update(download=DOWNLOAD):
         result["dedup"] = dedup
     return result
 
+def mpcorb_headers():
+    """Size, Last-Modified and ETag of the remote MPCORB (HTTP HEAD).
+
+    Connection errors and server errors (5xx) are retried N_TRIES times.
+    Other HTTP errors, e.g. 404 when the file moved, stop the stage.
+
+    Returns
+    -------
+    dict or None
+        size, last_modified and etag; None if the server cannot be reached.
+
+    Examples
+    --------
+    >>> headers = mpcorb_headers()
+    >>> headers is None or sorted(headers) == ['etag', 'last_modified', 'size']
+    True
+    """
+    for attempt in range(1, N_TRIES + 1):
+        try:
+            with http_request(MPCORB_URL, method="HEAD", timeout=HEAD_TIMEOUT) as resp:
+                h = resp.headers
+                return {"size": int(h.get("Content-Length", 0)), "last_modified": h.get("Last-Modified"),
+                        "etag": (h.get("ETag") or "").strip('"')}
+        except OSError as err:  # URLError, HTTPError and timeouts are OSError
+            if isinstance(err, urllib.error.HTTPError) and err.code < 500:
+                raise
+            print(f"  attempt {attempt} of {N_TRIES} failed: {err}")
+            if attempt < N_TRIES:
+                time.sleep(5 * attempt)
+    return None
+
 def mvroc_mpcorb_update(download=DOWNLOAD):
     """Download inputs/mpcorb_extended.dat.gz when the MPC published a new version.
 
     The ETag and size of the downloaded file are kept in
     outputs/get_data/mpcorb_source.json. Without that file the local copy is
-    compared by size only.
+    compared by size only. If the MPC server cannot be reached, a check
+    (download False) goes on with status unreachable; with download True the
+    stage stops.
 
     Parameters
     ----------
@@ -869,8 +906,8 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
     Returns
     -------
     dict
-        status (missing, outdated or up to date), size, last_modified, etag
-        and downloaded (bool).
+        status (missing, outdated, up to date or unreachable), size,
+        last_modified, etag (None if unreachable) and downloaded (bool).
 
     Examples
     --------
@@ -878,10 +915,12 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
     ['downloaded', 'etag', 'last_modified', 'size', 'status']
     """
     # --> Remote headers (HTTP HEAD, nothing downloaded).
-    with http_request(MPCORB_URL, method="HEAD") as resp:
-        h = resp.headers
-        remote = {"size": int(h.get("Content-Length", 0)), "last_modified": h.get("Last-Modified"),
-                  "etag": (h.get("ETag") or "").strip('"')}
+    remote = mpcorb_headers()
+    if remote is None:
+        if download:
+            raise SystemExit(f"{MPCORB_URL} cannot be reached: run again later")
+        print(f"  ⚠️ WARNING: {os.path.basename(mv.MPCORB_DAT)} dataset cannot be checked (server unreachable)")
+        return {"size": None, "last_modified": None, "etag": None, "status": "unreachable", "downloaded": False}
     print(f"  remote: {human(remote['size'])}, last modified {remote['last_modified']}")
 
     # --> Compare with the local copy and its source record.
@@ -916,6 +955,7 @@ def mvroc_remote_changes(partitions, mpcorb):
     The record holds the remote metadata seen by the last run, with or
     without download. It does not describe the local inputs: that is the
     manifest (rubin_partitions.json). The first run only writes the record.
+    If MPCORB was unreachable, its last known metadata stays in the record.
 
     Parameters
     ----------
@@ -936,7 +976,9 @@ def mvroc_remote_changes(partitions, mpcorb):
     >>> status = mvroc_remote_changes(rubin["remote"], mpcorb)
     """
     now = {"checked_at": f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC", "partitions": partitions,
-           "mpcorb": {"size": mpcorb["size"], "last_modified": mpcorb["last_modified"]}}
+           "mpcorb": None}
+    if mpcorb["status"] != "unreachable":
+        now["mpcorb"] = {"size": mpcorb["size"], "last_modified": mpcorb["last_modified"]}
     status = None
     if os.path.isfile(REMOTE_RECORD_JSON):
         with open(REMOTE_RECORD_JSON) as f:
@@ -946,7 +988,13 @@ def mvroc_remote_changes(partitions, mpcorb):
         for kind in ("new", "changed", "removed"):
             days = list(status.index[status == kind])
             print(f"  Rubin partitions {kind}: {len(days)}" + (f" ({', '.join(days)})" if days else ""))
-        print(f"  MPCORB: {'unchanged' if now['mpcorb'] == last['mpcorb'] else 'new version'}")
+        if now["mpcorb"] is None:
+            print("  MPCORB: not checked (server unreachable)")
+            now["mpcorb"] = last["mpcorb"]
+        elif last["mpcorb"] is None:
+            print("  MPCORB: first check, nothing to compare with")
+        else:
+            print(f"  MPCORB: {'unchanged' if now['mpcorb'] == last['mpcorb'] else 'new version'}")
     else:
         print("  first check: nothing to compare with")
     with open(REMOTE_RECORD_JSON, "w") as f:
@@ -1065,6 +1113,7 @@ def mvroc_get_data():
 
     # --> Mirror all print() output to the log file and to the terminal.
     log = open(LOG_FILE, "a", encoding="utf-8")
+    sys.__stdout__.reconfigure(errors="replace")  # terminals without emoji print ? instead of failing
     sys.stdout = mv.LogOutput(sys.__stdout__, log)
 
     print(f"Output: {OUT_DIR}")
