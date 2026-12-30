@@ -156,7 +156,8 @@ Also skips existing local files; delete them first to force a refresh.
 and MPCORB up to date without downloading the full Rubin export again:
 
 ```bash
-python get_data.py all
+python get_data.py all                 # check only: prints what would change
+python get_data.py all download=true   # download and update the inputs
 ```
 
 The Rubin export is also published as daily partitions (rows that entered
@@ -169,8 +170,9 @@ into `inputs/obs_sbn_X05_full.parquet` by `id` (upsert + delete), checks the
 rows of every day against `index.json`, and deletes the partition files.
 Their metadata is kept in `outputs/get_data/rubin_partitions.json` (Appendix
 A.14). It also writes `inputs/obs_sbn_X05_dedup.parquet` (A.1b) and updates
-MPCORB when the MPC ETag or size changed. `DOWNLOAD = True` at the top of
-the driver writes the inputs; `False` only prints what would change.
+MPCORB when the MPC ETag or size changed. Nothing is downloaded and no
+input is written unless the run has `download=true`; the default
+(`DOWNLOAD = False` at the top of the driver) only prints what would change.
 
 Column schemas: Appendix A.1–A.2b (inputs), A.3–A.6 (crossmatches / orbits /
 classification / states / mois) and A.4b (`classification.csv`).
@@ -278,6 +280,7 @@ file) and writes:
 - `inputs/mpcorb_extended.dat.gz` (only when the MPC published a new one)
 - `outputs/get_data/rubin_partitions.json` (metadata of the merged partitions)
 - `outputs/get_data/mpcorb_source.json` (ETag and size of the local MPCORB)
+- `outputs/get_data/remote_record.json` (remote metadata seen by the last run)
 - `outputs/get_data/get_data.log`
 
 Partition files are downloaded to `outputs/get_data/partitions_staging/`
@@ -466,7 +469,7 @@ The shared helpers are `mvroc_common.py`. `mvroc.py` is the catalogue driver.
 
 ```bash
 cd pipeline
-python get_data.py all
+python get_data.py all download=true
 python crossmatches.py all
 python orbits.py all
 python states.py all
@@ -677,7 +680,9 @@ One positional argument only:
 python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | python <stage>.py all
 ```
 
-`get_data.py` accepts only `all` (it updates whole input files).
+`get_data.py` accepts only `all` (it updates whole input files), plus
+`download=true` to download and write the inputs. Without it (or with
+`download=false`) the run only compares the local inputs with the remote ones.
 `periodograms.py` and `foldings.py` also accept `all quiet`. The terminal
 then prints only the asteroid banner and the elapsed line
 (`elapsed`, progress, ok, fail). The log keeps the full text.
@@ -761,7 +766,7 @@ every object that meets the quality cuts (Nobs >= 100, present in
 `mois.parquet.tmp` and then renamed. A single provid only prints the
 decision.
 
-`get_data.py all` rewrites `inputs/obs_sbn_X05_full.parquet` only when a
+`get_data.py all download=true` rewrites `inputs/obs_sbn_X05_full.parquet` only when a
 partition changed: the merged table is written to
 `obs_sbn_X05_full.parquet.tmp`, checked (unique ids, rows of every day equal
 to `index.json`) and then renamed; the manifest is written last. A failed
@@ -1301,7 +1306,7 @@ values.
 | `chi2`, `ndof`, `p_value` | Fit chi-square, degrees of freedom (1), P(chi2 >= chi2) |
 | `i_z_ast` | i-z of the asteroid (LSST) |
 | `i_z`, `i_z_err` | `(i-z)'` = `i_z_ast` - solar i-z, and its error |
-| `g_i_err` | Error of g-i from the color errors |
+| `g_i_err` | Error of g-i: `solutions.g-i_err` when present, otherwise derived from the g-r and r-i errors |
 | `taxonomy_lsst` | Class letter, `indeterminate`, `unclassified` or `no data` |
 | `p_class_lsst` | Probability of the assigned outcome |
 | `candidates_lsst` | Classes with P >= 0.05, e.g. `L 0.55 / S 0.40` |
@@ -1488,6 +1493,8 @@ compares it with the remote metadata. It is ignored (first-run rule) when
 Also written under `outputs/get_data/`:
 
 - `mpcorb_source.json` — URL, size, ETag and Last-Modified of the downloaded MPCORB
+- `remote_record.json` — remote metadata seen by the last run, with or without
+  download; every run prints what changed since then
 - `get_data.log` — mirrored stdout
 
 -----

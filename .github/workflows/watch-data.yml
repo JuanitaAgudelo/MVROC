@@ -1,0 +1,53 @@
+# Third workflow: every day, report what changed in the public data since the last check.
+# get_data.py does the comparison. No data are downloaded.
+name: Watch data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 11 * * *"   # every day at 11:30 UTC (6:30 in Colombia)
+
+permissions:
+  contents: read
+
+jobs:
+  watch-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: pipeline
+
+    steps:
+      - name: Download the pipeline folder
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: pipeline
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: python -m pip install numpy pandas matplotlib pyarrow
+
+      # The memory: brings back the last record now, and saves the new one when the job succeeds
+      - name: Remember the last check
+        uses: actions/cache@v6
+        with:
+          path: pipeline/outputs/get_data/remote_record.json
+          key: remote-record-${{ github.run_id }}-${{ github.run_attempt }}  # new name each run
+          restore-keys: remote-record-   # restore the newest one that starts like this
+
+      - name: Compare the remote data with the last check
+        run: python get_data.py all
+
+      - name: Save the log
+        if: always()        # also when the check fails
+        uses: actions/upload-artifact@v7
+        with:
+          name: get-data-log
+          path: pipeline/outputs/get_data/get_data.log
+          retention-days: 14
