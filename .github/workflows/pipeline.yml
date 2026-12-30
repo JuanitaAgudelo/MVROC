@@ -1,0 +1,122 @@
+# Fourth workflow: download the data and run the first stages of the pipeline.
+# All the stages run in the same job, because each one reads the files of the previous ones.
+name: MVROC pipeline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    defaults:
+      run:
+        working-directory: pipeline
+
+    steps:
+      # ---------------- Prepare the machine ----------------
+      - name: "Setup: get the code"
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: pipeline
+
+      - name: "Setup: install Python"
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: "Setup: install packages"
+        run: python -m pip install -q numpy pandas matplotlib pyarrow spiceypy
+
+      - name: "Setup: remember the last data check"
+        uses: actions/cache@v6
+        with:
+          path: pipeline/outputs/get_data/remote_record.json
+          key: remote-record-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: remote-record-
+
+      # ---------------- Pipeline: one step per driver ----------------
+      # The id lets the summary read the result of each step.
+      - name: "🔭 1/6 get_data: download Rubin and MPCORB"
+        id: get_data
+        run: python get_data.py all full_download=true
+
+      - name: "🔭 2/6 crossmatches: Rubin and MPC designations"
+        id: crossmatches
+        run: python crossmatches.py all
+
+      - name: "🔭 3/6 orbits: orbital elements"
+        id: orbits
+        run: python orbits.py all
+
+      - name: "🔭 4/6 classification: orbital classes"
+        id: classification
+        run: python classification.py all
+
+      - name: "🔭 5/6 states: geometry and absolute magnitude"
+        id: states
+        run: python states.py all
+
+      - name: "🔭 6/6 mois: objects of interest"
+        id: mois
+        run: python mois.py all
+
+      # ---------------- Results ----------------
+      # A table on the main page of the run, also when a driver fails
+      - name: "Results: summary table"
+        if: always()
+        env:
+          RESULTS: >-
+            get_data=${{ steps.get_data.outcome }}
+            crossmatches=${{ steps.crossmatches.outcome }}
+            orbits=${{ steps.orbits.outcome }}
+            classification=${{ steps.classification.outcome }}
+            states=${{ steps.states.outcome }}
+            mois=${{ steps.mois.outcome }}
+        run: |
+          {
+            echo "## MVROC pipeline"
+            echo "| Driver | Result | Time |"
+            echo "|---|---|---|"
+            for item in $RESULTS; do
+              driver=${item%%=*}
+              case ${item#*=} in
+                success) result="✅ done" ;;
+                failure) result="❌ failed" ;;
+                *)       result="⏭️ not run" ;;
+              esac
+              minutes=$(sed -n 's/^Done in \([0-9.]*\) m.*/\1 min/p' "outputs/$driver/$driver.log" 2>/dev/null | tail -1 || true)
+              echo "| $driver | $result | ${minutes:--} |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          # crossmatches goes on without the MPC API: say it, because some objects can be missing
+          if grep -q "MPC API unreachable" outputs/crossmatches/crossmatches.log 2>/dev/null; then
+            echo "::warning::crossmatches: the MPC API did not answer, some objects can be without designation"
+          fi
+
+      - name: "Results: save the logs"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: pipeline/outputs/*/*.log
+          retention-days: 14
+
+      # Only the final file of each driver, and only when all of them worked
+      - name: "Results: save the outputs"
+        uses: actions/upload-artifact@v7
+        with:
+          name: outputs
+          path: |
+            pipeline/outputs/crossmatches/crossmatches.csv
+            pipeline/outputs/orbits/orbits.csv
+            pipeline/outputs/classification/classification.csv
+            pipeline/outputs/classification/classification_figures/orbital_distribution.webp
+            pipeline/outputs/states/states.parquet
+            pipeline/outputs/mois/mois.parquet
+          if-no-files-found: error
+          retention-days: 7
