@@ -1,5 +1,5 @@
-# Third workflow: every day, report what changed in the public data since the last check.
-# get_data.py does the comparison. No data are downloaded.
+# Third workflow: every day, download the full Rubin file and MPCORB, and report what
+# changed in the public data since the last check. get_data.py does everything.
 name: Watch data
 
 on:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   watch-data:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45     # it downloads about 1.1 GB
 
     defaults:
       run:
@@ -41,8 +41,8 @@ jobs:
           key: remote-record-${{ github.run_id }}-${{ github.run_attempt }}  # new name each run
           restore-keys: remote-record-   # restore the newest one that starts like this
 
-      - name: Compare the remote data with the last check
-        run: python get_data.py all
+      - name: Download the data and compare with the last check
+        run: python get_data.py all full_download=true
 
       - name: Save the log
         if: always()        # also when the check fails

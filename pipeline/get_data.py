@@ -10,19 +10,23 @@ and inputs/mpcorb_extended.dat.gz)
 
 Usage (always from the pipeline/ directory):
 
-    python get_data.py all                 # check only, nothing downloaded
-    python get_data.py all download=true   # download and update the inputs
+    python get_data.py all                             # check only, nothing downloaded
+    python get_data.py all full_download=true          # download the full Rubin file if it changed
+    python get_data.py all incremental_download=true   # download only the changed partitions
 
-By default (download=false) the stage only compares the local inputs with
-the remote ones and prints what would be downloaded. Files are downloaded
-and the inputs rewritten only with download=true. Every run also prints
+By default the stage only compares the local inputs with the remote ones,
+from metadata. With full_download=true the whole Rubin export is downloaded
+when its size or MD5 differ from the local copy. With
+incremental_download=true the local copy is updated from the daily
+partitions. Both also update MPCORB when it changed. Every run also prints
 what changed in the remote data since the last run (remote_record.json).
 
 No web scraping: the stage reads the index.json manifest and the export
 metadata of the bucket, the Google Cloud Storage JSON API (size and MD5 of
 every file) and HTTP HEAD headers of the fixed MPC file URL.
 
-The Rubin observations are updated from the daily partitions of the export.
+Incremental download: the Rubin observations are updated from the daily
+partitions of the export.
 A partition holds the rows that entered the MPC database on one day
 (created_at, UTC), and the export rewrites it whenever its rows change
 (new rows, deletions, re-identifications). The metadata of the partitions
@@ -33,8 +37,8 @@ by id (upsert + delete), validated and deleted. Partition files are never
 kept. The first run (no manifest) downloads only the partitions written
 after the newest created_at / updated_at of the local copy.
 
-inputs/obs_sbn_X05_full.parquet stays an exact copy of the remote export,
-duplicates included. inputs/obs_sbn_X05_dedup.parquet is the same table
+inputs/obs_sbn_X05_full.parquet stays a copy of the remote export, duplicates
+included. inputs/obs_sbn_X05_dedup.parquet is the same table
 without duplicated detections (same obstime, position and band).
 """
 
@@ -62,7 +66,6 @@ import mvroc_common as mv
 # ---------------------------------------------------------------------------
 # get_data constants
 # ---------------------------------------------------------------------------
-DOWNLOAD = False  # default of download=; False only compares the local inputs with the remote ones
 OUT_DIR = "outputs/get_data"
 LOG_FILE = f"{OUT_DIR}/get_data.log"
 MANIFEST_JSON = f"{OUT_DIR}/rubin_partitions.json"  # metadata of the merged partitions
@@ -770,7 +773,91 @@ def write_dedup(src, dst):
 # ---------------------------------------------------------------------------
 # Science: update one input
 # ---------------------------------------------------------------------------
-def mvroc_rubin_update(download=DOWNLOAD):
+def full_export(index):
+    """URI, size, MD5 and time written of the full parquet export.
+
+    Parameters
+    ----------
+    index : dict
+        index.json of the export.
+
+    Returns
+    -------
+    dict
+        uri, size, md5 and updated.
+
+    Examples
+    --------
+    >>> sorted(full_export(http_json(gs_to_https(f"{RUBIN_BASE}/index.json"))))
+    ['md5', 'size', 'updated', 'uri']
+    """
+    uri = next(u for u in index["full_parquet_files"] if not u.endswith(".json"))
+    return {"uri": uri, **gcs_object(uri)}
+
+def mvroc_rubin_full(download=False):
+    """Bring inputs/obs_sbn_X05_full.parquet up to date with the full export.
+
+    The size and MD5 of the local copy are compared with the metadata of the
+    remote file. With download True the whole file is downloaded when they
+    differ or there is no local copy. A copy updated with incremental_download
+    has the same rows but another MD5, so it counts as outdated.
+
+    Parameters
+    ----------
+    download : bool
+        True downloads the full file if it changed; False only compares.
+
+    Returns
+    -------
+    dict
+        Same keys as mvroc_rubin_update; status, merge and check are None.
+
+    Examples
+    --------
+    >>> result = mvroc_rubin_full(download=False)
+    >>> sorted(result)
+    ['check', 'dedup', 'full', 'merge', 'remote', 'status']
+    """
+    # --> Remote metadata: index.json, partition files and full export.
+    index = http_json(gs_to_https(f"{RUBIN_BASE}/index.json"))
+    print(f"  index.json last updated {index['last_updated']}, {len(index['partitions'])} partitions")
+    full = full_export(index)
+    result = {"remote": remote_partitions(index), "full": full, "status": None,
+              "merge": None, "check": None, "dedup": None}
+    print(f"  remote full file: {human(full['size'])}, written {full['updated'][:19]} UTC")
+
+    # --> Compare with the local copy (MD5 only when the size is the same).
+    path = mv.OBSERVATIONS_PARQUET
+    if not os.path.isfile(path):
+        status = "no local copy on this machine"
+    elif os.path.getsize(path) == full["size"] and md5_b64(path) == full["md5"]:
+        status = "up to date"
+    else:
+        status = "outdated"
+    print(f"  {path}: {status}")
+    if not download:
+        if status != "up to date":
+            print("  check only: nothing downloaded (run with full_download=true)")
+        return result
+
+    # --> Download the full file (size and MD5 checked).
+    if status != "up to date":
+        fetch(gs_to_https(full["uri"]), path, full["size"], full["md5"], report=True)
+        if os.path.isfile(MANIFEST_JSON):
+            os.remove(MANIFEST_JSON)  # it described the replaced copy
+        rows = pq.ParquetFile(path).metadata.num_rows
+        expected = sum(p["num_observations"] for p in index["partitions"])
+        print(f"  wrote {path}: {rows:,} rows (index.json: {expected:,})")
+
+    # --> Deduplicated copy, rewritten when the copy changed or it is missing.
+    if status != "up to date" or not os.path.isfile(DEDUP_PARQUET):
+        dedup = write_dedup(path, DEDUP_PARQUET)
+        print("  duplicates: " + ", ".join(f"{k} {v:,}" for k, v in dedup.items()))
+        print(f"  wrote {DEDUP_PARQUET}")
+        result["dedup"] = dedup
+    return result
+
+def mvroc_rubin_update(download=False):
     """Bring inputs/obs_sbn_X05_full.parquet up to date with the daily partitions.
 
     Without a local copy, the full export is downloaded first. With download
@@ -784,32 +871,32 @@ def mvroc_rubin_update(download=DOWNLOAD):
     Returns
     -------
     dict
-        remote (output of remote_partitions), status (Series of partition
+        remote (output of remote_partitions), full (output of full_export),
+        status (Series of partition
         status), merge, check and dedup counts (None when nothing was merged).
 
     Examples
     --------
     >>> result = mvroc_rubin_update(download=False)
     >>> sorted(result)
-    ['check', 'dedup', 'merge', 'remote', 'status']
+    ['check', 'dedup', 'full', 'merge', 'remote', 'status']
     """
-    result = {"remote": None, "status": None, "merge": None, "check": None, "dedup": None}
+    result = {"remote": None, "full": None, "status": None, "merge": None, "check": None, "dedup": None}
 
     # --> Remote metadata: index.json and one listing of the partition files.
     index = http_json(gs_to_https(f"{RUBIN_BASE}/index.json"))
     print(f"  index.json last updated {index['last_updated']}, {len(index['partitions'])} partitions")
     remote = remote_partitions(index)
-    result["remote"] = remote
+    result.update(remote=remote, full=full_export(index))
 
     # --> No local copy: download the full export (size and MD5 checked).
     if not os.path.isfile(mv.OBSERVATIONS_PARQUET):
-        uri = next(u for u in index["full_parquet_files"] if not u.endswith(".json"))
-        obj = gcs_object(uri)
-        print(f"  {mv.OBSERVATIONS_PARQUET} missing: full export {human(obj['size'])}")
+        obj = result["full"]
+        print(f"  {mv.OBSERVATIONS_PARQUET}: no local copy on this machine (full export: {human(obj['size'])})")
         if not download:
-            print("  download=false: nothing downloaded (run with download=true)")
+            print("  check only: nothing downloaded (run with incremental_download=true)")
             return result
-        fetch(gs_to_https(uri), mv.OBSERVATIONS_PARQUET, obj["size"], obj["md5"], report=True)
+        fetch(gs_to_https(obj["uri"]), mv.OBSERVATIONS_PARQUET, obj["size"], obj["md5"], report=True)
 
     # --> Partition status from metadata (manifest, or data time of the local copy).
     manifest = load_manifest()
@@ -823,7 +910,7 @@ def mvroc_rubin_update(download=DOWNLOAD):
     if not todo.empty:
         print(f"  to update: {', '.join(todo.index)} ({human(size)})")
     if not download:
-        print("  download=false: nothing downloaded (run with download=true)")
+        print("  check only: nothing downloaded (run with incremental_download=true)")
         return result
 
     # --> Download the changed partitions, merge them by id and validate.
@@ -889,7 +976,7 @@ def mpcorb_headers():
                 time.sleep(5 * attempt)
     return None
 
-def mvroc_mpcorb_update(download=DOWNLOAD):
+def mvroc_mpcorb_update(download=False):
     """Download inputs/mpcorb_extended.dat.gz when the MPC published a new version.
 
     The ETag and size of the downloaded file are kept in
@@ -906,8 +993,8 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
     Returns
     -------
     dict
-        status (missing, outdated, up to date or unreachable), size,
-        last_modified, etag (None if unreachable) and downloaded (bool).
+        status (no local copy on this machine, outdated, up to date or
+        unreachable), size, last_modified, etag (None if unreachable) and downloaded (bool).
 
     Examples
     --------
@@ -925,7 +1012,7 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
 
     # --> Compare with the local copy and its source record.
     if not os.path.isfile(mv.MPCORB_DAT):
-        status = "missing"
+        status = "no local copy on this machine"
     elif os.path.isfile(MPCORB_SOURCE_JSON):
         with open(MPCORB_SOURCE_JSON) as f:
             source = json.load(f)
@@ -938,7 +1025,7 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
     if status == "up to date":
         return result
     if not download:
-        print("  download=false: nothing downloaded (run with download=true)")
+        print("  check only: nothing downloaded (run with full_download=true or incremental_download=true)")
         return result
 
     # --> Download and keep the source record.
@@ -949,7 +1036,7 @@ def mvroc_mpcorb_update(download=DOWNLOAD):
     result.update(status="up to date", downloaded=True)
     return result
 
-def mvroc_remote_changes(partitions, mpcorb):
+def mvroc_remote_changes(partitions, full, mpcorb):
     """Print what changed in the remote data since the last run and update the record.
 
     The record holds the remote metadata seen by the last run, with or
@@ -961,6 +1048,8 @@ def mvroc_remote_changes(partitions, mpcorb):
     ----------
     partitions : dict
         Output of remote_partitions.
+    full : dict
+        Output of full_export.
     mpcorb : dict
         Output of mvroc_mpcorb_update (size and last_modified are used).
 
@@ -972,11 +1061,11 @@ def mvroc_remote_changes(partitions, mpcorb):
 
     Examples
     --------
-    >>> rubin, mpcorb = mvroc_rubin_update(download=False), mvroc_mpcorb_update(download=False)
-    >>> status = mvroc_remote_changes(rubin["remote"], mpcorb)
+    >>> rubin, mpcorb = mvroc_rubin_full(download=False), mvroc_mpcorb_update(download=False)
+    >>> status = mvroc_remote_changes(rubin["remote"], rubin["full"], mpcorb)
     """
     now = {"checked_at": f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC", "partitions": partitions,
-           "mpcorb": None}
+           "full": full, "mpcorb": None}
     if mpcorb["status"] != "unreachable":
         now["mpcorb"] = {"size": mpcorb["size"], "last_modified": mpcorb["last_modified"]}
     status = None
@@ -984,6 +1073,11 @@ def mvroc_remote_changes(partitions, mpcorb):
         with open(REMOTE_RECORD_JSON) as f:
             last = json.load(f)
         print(f"  last check: {last['checked_at']}")
+        if "full" not in last:  # record written before the full file was tracked
+            print("  Rubin full file: first check, nothing to compare with")
+        else:
+            same = (full["size"], full["md5"]) == (last["full"]["size"], last["full"]["md5"])
+            print(f"  Rubin full file: {'unchanged' if same else 'new version'}")
         status = diff_partitions(partitions, last, None)
         for kind in ("new", "changed", "removed"):
             days = list(status.index[status == kind])
@@ -1015,35 +1109,37 @@ def read_get_data_cli(args):
 
     Returns
     -------
-    download : bool or None
-        True with download=true, DOWNLOAD (False) without download=. None
-        for a wrong command line.
+    str or None
+        full with full_download=true, incremental with
+        incremental_download=true, check without them. None for a wrong
+        command line, e.g. both at the same time.
 
     Examples
     --------
     >>> read_get_data_cli(["all"])
-    False
-    >>> read_get_data_cli(["all", "download=true"])
+    'check'
+    >>> read_get_data_cli(["all", "full_download=True"])
+    'full'
+    >>> read_get_data_cli(["all", "incremental_download=true"])
+    'incremental'
+    >>> read_get_data_cli(["all", "full_download=true", "incremental_download=true"]) is None
     True
-    >>> read_get_data_cli(["all", "download=False"])
-    False
-    >>> read_get_data_cli(["all", "download=yes"]) is None
+    >>> read_get_data_cli(["all", "full_download=yes"]) is None
     True
     """
-    download = DOWNLOAD
+    options = {"full_download": False, "incremental_download": False}
     rest = []
     for arg in args:
-        low = arg.lower()
-        if low.startswith("download="):
-            value = low.split("=", 1)[1]
-            if value not in ("true", "false"):
-                return None
-            download = value == "true"
+        name, sep, value = arg.lower().partition("=")
+        if not sep:
+            rest.append(name)
+        elif name in options and value in ("true", "false"):
+            options[name] = value == "true"
         else:
-            rest.append(low)
-    if rest != ["all"]:
+            return None
+    if rest != ["all"] or all(options.values()):
         return None
-    return download
+    return "full" if options["full_download"] else "incremental" if options["incremental_download"] else "check"
 
 def mvroc_get_data():
     """Update the raw inputs of the pipeline from the command line.
@@ -1060,13 +1156,17 @@ def mvroc_get_data():
 
     * all - compare the Rubin observations and MPCORB extended with the
       remote ones and print what changed. Nothing is downloaded.
-    * all download=true - download the changes and update the inputs.
-      download=false is the default (DOWNLOAD).
+    * all full_download=true - download the full Rubin file if it changed.
+    * all incremental_download=true - download only the changed Rubin
+      partitions and merge them into the local copy.
+
+    Both downloads also update MPCORB extended. They cannot be combined.
 
     Examples
     --------
     python get_data.py all
-    python get_data.py all download=true
+    python get_data.py all full_download=true
+    python get_data.py all incremental_download=true
 
     Inputs
     ------
@@ -1102,9 +1202,10 @@ def mvroc_get_data():
     """
 
     # --> Check command-line arguments.
-    download = read_get_data_cli([arg.strip() for arg in sys.argv[1:]])
-    if download is None:
-        print("Usage: python get_data.py all | python get_data.py all download=true")
+    mode = read_get_data_cli([arg.strip() for arg in sys.argv[1:]])
+    if mode is None:
+        print("Usage: python get_data.py all | python get_data.py all full_download=true | "
+              "python get_data.py all incremental_download=true")
         raise SystemExit(2)
 
     # --> Create the output directory and set up logging.
@@ -1118,29 +1219,32 @@ def mvroc_get_data():
 
     print(f"Output: {OUT_DIR}")
     print(f"Log: {LOG_FILE}")
-    print(f"Run: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC, download = {str(download).lower()}")
+    print(f"Run: {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC, mode = {mode}")
     t0 = time.perf_counter()
 
-    # --> Rubin observations from the daily partitions.
+    # --> Rubin observations: full file (also for the check) or daily partitions.
     print()
     print("====================")
     print("Rubin observations")
     print("====================")
-    rubin = mvroc_rubin_update(download)
+    if mode == "incremental":
+        rubin = mvroc_rubin_update(download=True)
+    else:
+        rubin = mvroc_rubin_full(download=mode == "full")
 
     # --> MPCORB extended.
     print()
     print("====================")
     print("MPCORB extended")
     print("====================")
-    mpcorb = mvroc_mpcorb_update(download)
+    mpcorb = mvroc_mpcorb_update(download=mode != "check")
 
     # --> Remote data compared with the last run.
     print()
     print("====================")
     print("Changes since the last check")
     print("====================")
-    mvroc_remote_changes(rubin["remote"], mpcorb)
+    mvroc_remote_changes(rubin["remote"], rubin["full"], mpcorb)
 
     # --> Summary.
     print()

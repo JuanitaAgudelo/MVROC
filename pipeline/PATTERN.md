@@ -152,15 +152,23 @@ make get_public_data
 
 Also skips existing local files; delete them first to force a refresh.
 
-**Incremental update — `get_data.py` (stage 0).** Keeps the observations
-and MPCORB up to date without downloading the full Rubin export again:
+**Update — `get_data.py` (stage 0).** Keeps the observations and MPCORB up to
+date:
 
 ```bash
-python get_data.py all                 # check only: prints what would change
-python get_data.py all download=true   # download and update the inputs
+python get_data.py all                             # check only: prints what changed
+python get_data.py all full_download=true          # download the full Rubin file if it changed
+python get_data.py all incremental_download=true   # download only the changed partitions
 ```
 
-The Rubin export is also published as daily partitions (rows that entered
+`full_download=true` compares the size and MD5 of the local copy with the
+metadata of the remote full file (GCS JSON API) and downloads the whole file
+only when they differ or there is no local copy. A copy updated with
+`incremental_download=true` has the same rows but another MD5, so it counts
+as outdated.
+
+With `incremental_download=true` the full file is not downloaded again. The
+Rubin export is also published as daily partitions (rows that entered
 the MPC database on one day, `created_at`), and a partition is rewritten
 whenever its rows change. The driver decides from metadata only (`index.json`
 of the export and one listing of the Google Cloud Storage JSON API with
@@ -169,10 +177,11 @@ changed partitions to `outputs/get_data/partitions_staging/`, merges them
 into `inputs/obs_sbn_X05_full.parquet` by `id` (upsert + delete), checks the
 rows of every day against `index.json`, and deletes the partition files.
 Their metadata is kept in `outputs/get_data/rubin_partitions.json` (Appendix
-A.14). It also writes `inputs/obs_sbn_X05_dedup.parquet` (A.1b) and updates
-MPCORB when the MPC ETag or size changed. Nothing is downloaded and no
-input is written unless the run has `download=true`; the default
-(`DOWNLOAD = False` at the top of the driver) only prints what would change.
+A.14).
+
+Both downloads also write `inputs/obs_sbn_X05_dedup.parquet` (A.1b) and
+update MPCORB when the MPC ETag or size changed. Without them nothing is
+downloaded and no input is written.
 
 Column schemas: Appendix A.1–A.2b (inputs), A.3–A.6 (crossmatches / orbits /
 classification / states / mois) and A.4b (`classification.csv`).
@@ -274,8 +283,9 @@ inputs → crossmatches → orbits → classification → states → mois
 of the Asteroid Institute export, the GCS JSON API, HTTP HEAD of the MPC
 file) and writes:
 
-- `inputs/obs_sbn_X05_full.parquet` (exact copy of the export, updated from
-  the daily partitions by `id`; written to `.tmp`, validated, then renamed)
+- `inputs/obs_sbn_X05_full.parquet` (copy of the export, downloaded whole or
+  updated from the daily partitions by `id`; written to `.tmp`, validated,
+  then renamed)
 - `inputs/obs_sbn_X05_dedup.parquet` (without duplicated detections)
 - `inputs/mpcorb_extended.dat.gz` (only when the MPC published a new one)
 - `outputs/get_data/rubin_partitions.json` (metadata of the merged partitions)
@@ -469,7 +479,7 @@ The shared helpers are `mvroc_common.py`. `mvroc.py` is the catalogue driver.
 
 ```bash
 cd pipeline
-python get_data.py all download=true
+python get_data.py all full_download=true
 python crossmatches.py all
 python orbits.py all
 python states.py all
@@ -681,8 +691,9 @@ python <stage>.py "<provid>" | python <stage>.py <provid_with_underscores> | pyt
 ```
 
 `get_data.py` accepts only `all` (it updates whole input files), plus
-`download=true` to download and write the inputs. Without it (or with
-`download=false`) the run only compares the local inputs with the remote ones.
+`full_download=true` or `incremental_download=true` (not both) to download and
+write the inputs. Without them the run only compares the local inputs with the
+remote ones.
 `periodograms.py` and `foldings.py` also accept `all quiet`. The terminal
 then prints only the asteroid banner and the elapsed line
 (`elapsed`, progress, ok, fail). The log keeps the full text.
@@ -766,7 +777,9 @@ every object that meets the quality cuts (Nobs >= 100, present in
 `mois.parquet.tmp` and then renamed. A single provid only prints the
 decision.
 
-`get_data.py all download=true` rewrites `inputs/obs_sbn_X05_full.parquet` only when a
+`get_data.py all full_download=true` replaces the observations only after the
+size and MD5 of the new file are checked, and removes the manifest of the old
+copy. `get_data.py all incremental_download=true` rewrites `inputs/obs_sbn_X05_full.parquet` only when a
 partition changed: the merged table is written to
 `obs_sbn_X05_full.parquet.tmp`, checked (unique ids, rows of every day equal
 to `index.json`) and then renamed; the manifest is written last. A failed
