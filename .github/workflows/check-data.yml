@@ -1,0 +1,47 @@
+# Second workflow: ask the public servers which Rubin and MPCORB data are available.
+# It only checks. No data are downloaded.
+name: Check data
+
+# WHEN it runs: only by hand, with the "Run workflow" button
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # All the "run" steps below start inside pipeline/
+    defaults:
+      run:
+        working-directory: pipeline
+
+    steps:
+      - name: Download the pipeline folder
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: pipeline
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # Only the packages that get_data.py needs, not the full .bin/requirements.txt
+      - name: Install packages
+        run: python -m pip install numpy pandas matplotlib pyarrow
+
+      - name: Check the remote data
+        run: python get_data.py all
+
+      # The machine is deleted at the end: save the log so we can download it
+      - name: Save the log
+        if: always()        # also when the check fails
+        uses: actions/upload-artifact@v7
+        with:
+          name: get-data-log
+          path: pipeline/outputs/get_data/get_data.log  # from the repo root
+          retention-days: 14
